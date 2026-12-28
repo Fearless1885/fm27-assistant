@@ -33,6 +33,7 @@ import settings
 import slim
 import subs
 import swap
+import tactic
 import today
 import trends
 import ui
@@ -113,6 +114,7 @@ class Overlay(QWidget):
         self.focus, self.sessions, self.levels, self.marks, self.moves, self.league = [], [], None, {}, {}, {}
         self.waits, self.retry, self.bids = {}, {}, {}  # refusals still to wait out, refusals to try again, live bids
         self.rotation, self.draft, self.shapes = [], None, None  # draft: the shape in the builder, when that is open
+        self.style_check, self.checking, self.style_at = None, False, None  # the tactic check, whether it is open, and the style being explained
         self.changes, self.todo, self.waiting, self.opened, self.card_uid, self.spot = [], [], [], set(), None, None
         self.clock_date = self.strip = self.strip_read = self.new_version = None  # the date FM27 shows, and the pixels it came from
         self.looking, self.wide = False, None
@@ -244,7 +246,11 @@ class Overlay(QWidget):
         line.setContentsMargins(0, 0, 2, 0)
         self.build_btn = QPushButton("Formations", objectName="filter", checkable=True, clicked=self.open_builder)
         self.build_btn.setToolTip("Try other formations with your players")
+        self.against.setWordWrap(True)  # so a long name never decides how narrow the window can be
         line.addWidget(self.against, 1)
+        self.check_btn = QPushButton("Tactic check", objectName="filter", checkable=True, clicked=self.open_check)
+        self.check_btn.setToolTip("Which style and instructions suit your players")
+        line.addWidget(self.check_btn)
         line.addWidget(self.build_btn)
         top_.setLayout(line)
         self.coming_row, line = QWidget(), QHBoxLayout()
@@ -740,6 +746,7 @@ class Overlay(QWidget):
             picker.CHOSEN = mine["shape"]
         self.plan, self.best, self.opponent, self.focus, self.sessions, self.market_facts, self.deals = [], [], None, [], [], None, []
         self.young, self.youth, self.youth_since = {}, [], None
+        self.style_check = tactic.check(players, db["rivals"], self.store.tactic()) if db else None
         self.levels, self.league = (picker.league_levels(db["rivals"]), today.league_attributes(db["rivals"])) if db else (None, {})
         if self.clock_date and (not date or when(self.clock_date) < when(date)):
             self.clock_date = None
@@ -830,6 +837,8 @@ class Overlay(QWidget):
         if kind == "go":
             if rest == "next" and self.draft:
                 self.open_builder(False)  # the advice is about the team, not the formation being tried
+            if rest == "next" and self.checking:
+                self.open_check(False)
             if rest in ("report", "season") and self.season != (rest == "season"):
                 self.open_season(rest == "season")
             if rest == "youth":
@@ -843,6 +852,9 @@ class Overlay(QWidget):
             self.show_position(rest)
         elif kind == "player":
             self.show_card(int(rest))
+        elif kind == "tactic":
+            self.style_at = rest
+            self.show_team(self.spot)
         elif kind == "match":
             self.show_match(int(rest))
             return
@@ -884,7 +896,7 @@ class Overlay(QWidget):
             self.refresh_today()
         else:
             self.planner_link(kind, rest)
-        if bar and kind in ("more", "done", "ignore", "short", "out", "forget", "restore", "contract", "club", "wait", "again", "deal", "trend") or bar and url.toString().startswith("shape:move"):
+        if bar and kind in ("more", "done", "ignore", "short", "out", "forget", "restore", "contract", "club", "wait", "again", "deal", "trend", "tactic") or bar and url.toString().startswith("shape:move"):
             bar.setValue(at)
 
     # today
@@ -1171,8 +1183,8 @@ class Overlay(QWidget):
                 self.match_scanned(sid, data["detail"])
                 return
             if kind == "tactics":
-                self.refresh_matches()
-                self.say("Saved your tactic. Match suggestions will take it into account.")
+                self.reload()
+                self.say("Saved your tactic. The report and the tactic check now take it into account.")
                 return
             what = f"{kind} screen" if kind != "other" else "screen"
             self.say(f"Saved this {what} to your data. For team advice, scan the Squad list.")
@@ -1228,8 +1240,8 @@ class Overlay(QWidget):
         self.season_btn.setChecked(self.season and bool(self.store.matches()))
         self.trend.hide()
         self.report_of.setText("Match report")
-        every, tactic = self.store.matches(), self.store.tactic()
-        self.review, self.match_at = analysis.review(every, tactic), self.match_at if self.match_at < len(every) else 0
+        every, set_up = self.store.matches(), self.store.tactic()
+        self.review, self.match_at = analysis.review(every, set_up), self.match_at if self.match_at < len(every) else 0
         ms = every[self.match_at:]  # an earlier match is reported as it looked at the time
         if not ms:
             self.results.setHtml(para("After a match, save your game in FM27 and the report appears here. You can also scan the match page."))
@@ -1258,13 +1270,13 @@ class Overlay(QWidget):
             for x in m["ratings"]], None, (2, 3), (None, 60, 75, 40))]
         r = self.review
         out += [] if self.match_at else [head("Recent trend", r["basis"] + "." + (" Too few competitive games to rely on yet." if r["tentative"] else "")),
-                items([(t["change"] + ".", t["why"]) for t in r["tactics"]] + [("", s) for s in r["squad"]])]
+                items([(t["change"] + ".", t["why"]) for t in tactic.cautions(r["tactics"], self.style_check)] + [("", s) for s in r["squad"]])]
         if len(every) > 1:
             out += [head("Results", "click one for its report"), grid([(x["date"] or "", "<span>" + link(x["opponent"], f"match:{i}", ui.ACCENT if i == self.match_at else ui.TEXT) + "</span>",
                                              f"{x['score'][0]}–{x['score'][1]}", badge) for i, (x, badge) in enumerate(zip(every[:12], ui.form(every[:12])))],
                                             None, (2, 3), (90, None, 50, 30))]
         out += [] if self.match_at else self.scorecard_html(ms)
-        if not tactic["instructions"]:
+        if not set_up["instructions"]:
             out.append(note("Your team instructions aren't in the save. Open them in FM27 and press Scan so suggestions can take them into account."))
         self.results.setHtml(ui.build(out))
 
@@ -1489,7 +1501,17 @@ class Overlay(QWidget):
         done, now = {m["date"] for m in self.store.matches()}, self.clock_date or self.game_date
         return [f for f in self.store.save_detail().get("fixtures", []) if f["date"] not in done and when(f["date"]) >= when(now)]
 
+    def open_check(self, on):
+        self.checking, self.style_at, self.draft = bool(on), None, None
+        self.build_btn.setChecked(False)
+        self.check_btn.setChecked(self.checking)
+        self.xi.verticalScrollBar().setValue(0)
+        if self.advice:
+            self.show_team("0")
+
     def open_builder(self, on):
+        self.checking = False
+        self.check_btn.setChecked(False)
         able = bool(self.players) and self.advice and all(p.get("attrs") for p in self.players)
         self.draft = formation.tidy(picker.shape_from(self.players)[0]) if on and able else None
         self.build_btn.setChecked(bool(self.draft))
@@ -1546,6 +1568,13 @@ class Overlay(QWidget):
 
     def show_team(self, spot):
         """The suggested team, with one position explained."""
+        if self.checking:
+            self.spot = spot
+            self.team.hide()
+            self.coming_row.hide()
+            self.against.setText("Tactic check")
+            self.xi.setHtml(ui.build(tactic.page(self.style_check, self.style_at, self.more)))
+            return
         if self.draft:
             self.show_builder(spot)
             return

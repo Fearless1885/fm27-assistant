@@ -56,6 +56,8 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Formation builder:** press Formations on the Next match page, then drag positions or pick a ready-made shape to see how well your players suit it (`formation.py`). “Use this formation” makes every page work from it. FM27 itself is never changed.
 
+**Tactic check:** press Tactic check on the Next match page to see which styles of play and team instructions suit your players, compared with the best at every other club in your league (`tactic.py`). It reads your style and mentality from the save. Scan the tactics screen to compare your instructions too. FM27 itself is never changed.
+
 **Season trends:** press Season trends on the Report page for league position, results, performance and player form over the season (`trends.py`). A change is only called up or down after six matches, and when it is bigger than your matches usually vary by.
 
 **Youth watch:** press Youth watch on the Squad page for every player of 21 and under at the club or out on loan: how they compare with others the same age at your league rivals, how they are developing, and whether to play, loan, keep or release them (`youth.py`). Hidden potential is never used.

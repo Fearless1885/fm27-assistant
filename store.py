@@ -247,7 +247,7 @@ class Store:
                 out[k] = out[k] or v
         saved = self.save_detail().get("tactic")  # the save knows the shape; only screens show the instructions
         if saved:
-            out |= {k: saved[k] for k in ("formation", "mentality")}
+            out |= {k: saved.get(k) for k in ("formation", "mentality", "style")}
         return out
 
     def add_match(self, scan_id, m, ours=None):

@@ -317,7 +317,7 @@ def export(path, limits):
                  if w.week_start and today - timedelta(days=6) <= w.week_start <= today + timedelta(days=13)]
         yield {"club": club.club_name, "game_date": day(today), "build": s.info.build,
                "tactic": {"formation": tactic.name.split(" - ")[0], "mentality": tactic.mentality.label.name.replace("_", " ").capitalize(),
-                          "instructions": {}} if tactic else None,
+                          "style": tactic.style_name or "", "instructions": {}} if tactic else None,
                "players": players, "matches": matches, "fixtures": [f for _, f in sorted(coming, key=lambda t: t[0])[:8]], "training": weeks, "standing": standing}
         found = try_market(s, everyone, club.club_uid, team, main_comp, long_term, limits)
         if found:
