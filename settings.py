@@ -26,7 +26,8 @@ def _valid(k, v):
     if k in ("loans", "on_top", "clock", "live", "columns_locked", "strip"):
         return isinstance(v, bool)
     if k == "formation":
-        return v is None or isinstance(v, dict) and set(v) == {"career", "shape"} and isinstance(v["career"], str) and formation.valid(v["shape"])
+        return v is None or (isinstance(v, dict) and set(v) - {"guard"} == {"career", "shape"} and isinstance(v["career"], str) and formation.valid(v["shape"])
+                             and ("guard" not in v or formation.guards(v["shape"], v["guard"])))
     if k in ("place", "strip_place"):
         return v is None or isinstance(v, list) and len(v) == (4 if k == "place" else 3) and all(type(x) is int for x in v)
     return number(v) or v is None and k in ("budget", "wage_room")

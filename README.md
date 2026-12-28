@@ -56,7 +56,7 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Substitutes:** the Next match page suggests a bench and which changes to make after an hour, when you need a goal and when you are ahead (`subs.py`).
 
-**Formation builder:** press Formations on the Next match page, then drag positions or pick a ready-made shape to see how well your players suit it (`formation.py`). “Use this formation” makes every page work from it. FM27 itself is never changed.
+**Formation builder:** press Formations on the Next match page, then drag positions or pick a ready-made shape to see how well your players suit it (`formation.py`). Switch between In possession and Out of possession to see and change where the same players stand with and without the ball; it starts from the shapes in your save. “Use this formation” makes every page work from it. FM27 itself is never changed.
 
 **Tactic check:** press Tactic check on the Next match page to see which styles of play and team instructions suit your players, compared with the best at every other club in your league (`tactic.py`). It reads your style and mentality from the save. Scan the tactics screen to compare your instructions too. FM27 itself is never changed.
 
@@ -76,7 +76,7 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Compact strip:** the shrink button beside Minimise turns the window into a slim bar with your next match and the three most urgent things to do, for playing on one screen (`slim.py`). Click one to open its page, tick it when done, drag the bar anywhere, and double-click it for the full window.
 
-**Settings (gear icon):** dark, midnight or light skin (previewed as you choose), text size, opacity, your own transfer and wage limits, ages to sign and loans. Saved in `data\settings.json`.
+**Settings (gear icon):** dark, midnight, light or lavender skin (previewed as you choose), text size, opacity, your own transfer and wage limits, ages to sign and loans. Saved in `data\settings.json`.
 
 **After an FM27 update:** if the save can't be read, or only partly, the overlay says so. Settings has “Check for an update”, which installs the newest fmsave from PyPI, tests it on your save, and goes back to the old version if it reads less.
 

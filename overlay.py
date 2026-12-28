@@ -123,6 +123,7 @@ class Overlay(QWidget):
         self.opponent = self.market_facts = None
         self.focus, self.sessions, self.levels, self.marks, self.moves, self.league = [], [], None, {}, {}, {}
         self.waits, self.retry, self.bids = {}, {}, {}  # refusals still to wait out, refusals to try again, live bids
+        self.guard, self.side, self.saved_pairs = None, 0, None  # where the draft's players stand without the ball, whether that is on show, and FM27's own pairs
         self.rotation, self.draft, self.shapes = [], None, None  # draft: the shape in the builder, when that is open
         self.style_check, self.checking, self.style_at = None, False, None  # the tactic check, whether it is open, and the style being explained
         self.changes, self.todo, self.waiting, self.opened, self.card_uid, self.spot = [], [], [], set(), None, None
@@ -274,6 +275,15 @@ class Overlay(QWidget):
             line.addWidget(b, 1)
         self.coming_btns.idClicked.connect(self.show_coming)
         self.coming_row.setLayout(line)
+        self.side_row, line = QWidget(visible=False), QHBoxLayout()
+        line.setContentsMargins(2, 0, 2, 0)
+        self.side_btns = QButtonGroup(self)
+        for i, (text, tip) in enumerate((("In possession", "Where everyone plays with the ball"), ("Out of possession", "Where the same players stand without the ball"))):
+            b = QPushButton(text, objectName="filter", checkable=True, checked=not i, toolTip=tip)
+            self.side_btns.addButton(b, i)
+            line.addWidget(b, 1)
+        self.side_btns.idClicked.connect(lambda i: self.reshape("side:" + ("out" if i else "in")))
+        self.side_row.setLayout(line)
         above, line = QWidget(), QHBoxLayout()
         line.setContentsMargins(0, 0, 2, 0)
         self.report_of, self.trend = QLabel(objectName="against"), ui.Trend()
@@ -295,7 +305,7 @@ class Overlay(QWidget):
         self.young_page = ui.page()
         self.young_page.anchorClicked.connect(self.follow)
         self.young_page.hide()
-        self.pages = {"next": stack(top_, self.coming_row, self.team, self.xi), "report": stack(above, self.trend, self.results), "training": self.training,
+        self.pages = {"next": stack(top_, self.coming_row, self.side_row, self.team, self.xi), "report": stack(above, self.trend, self.results), "training": self.training,
                       "planner": stack(fresh, self.pitch, self.options), "contracts": self.contracts, "squad": stack(shown, filters, tools, self.young_page, self.table)}
         for key, name in (("next", "Next match"), ("report", "Report"), ("training", "Training"), ("planner", "Planner"), ("contracts", "Contracts"), ("squad", "Squad")):
             self.tabs.addTab(self.pages[key], name)
@@ -873,6 +883,7 @@ class Overlay(QWidget):
         career, date, players, detail = self.store.latest_save()
         db = self.store.market() if players else None
         mine, self.shapes = self.options_set["formation"], None
+        self.saved_pairs = (detail.get("tactic") or {}).get("shapes")
         picker.CHOSEN = None
         if mine and mine["career"] == career and players and mine["shape"] != formation.tidy(picker.shape_from(players)[0]):
             picker.CHOSEN = mine["shape"]
@@ -1687,7 +1698,8 @@ class Overlay(QWidget):
         self.checking = False
         self.check_btn.setChecked(False)
         able = bool(self.players) and self.advice and all(p.get("attrs") for p in self.players)
-        self.draft = formation.tidy(picker.shape_from(self.players)[0]) if on and able else None
+        self.side = 0
+        self.draft, self.guard = self.set_up() if on and able else (None, None)
         self.build_btn.setChecked(bool(self.draft))
         self.xi.verticalScrollBar().setValue(0)
         if self.advice:
@@ -1695,44 +1707,64 @@ class Overlay(QWidget):
         if on and not able:
             self.say("Save your game in FM27 first. The formation builder needs your players' attributes.")
 
+    def set_up(self, own=False):
+        """(shape, where each of them stands without the ball) as the assistant uses them, or as set in FM27."""
+        shape, kept = formation.tidy((picker.shape_saved if own else picker.shape_from)(self.players)[0]), self.options_set["formation"]
+        kept = kept if kept and not own and "guard" in kept and kept["career"] == self.store.career() else None
+        return shape, formation.guard_for(shape, kept and list(zip(kept["shape"], kept["guard"])), self.saved_pairs)
+
     def reshape(self, what, spot=None):
-        """A step in the formation builder. what: move:slot, load:name, use, reset or clear"""
+        """A step in the formation builder. what: move:slot, load:name, side:in or out, use, reset or clear"""
         what, _, rest = what.partition(":")
-        spot, now = int(self.spot) if spot is None else spot, formation.tidy(picker.shape_from(self.players)[0])
+        spot = int(self.spot) if spot is None else spot
         if what in ("use", "clear"):
-            chosen = {"career": self.store.career(), "shape": self.draft} if what == "use" else None
+            chosen = {"career": self.store.career(), "shape": self.draft, "guard": self.guard} if what == "use" else None
             self.options_set = self.options_set | {"formation": chosen}
             settings.save(self.store.folder, self.options_set)
-            self.draft = None
+            self.draft = self.guard = None
             self.build_btn.setChecked(False)
             self.reload()
             shape = formation.name(picker.shape_from(self.players)[0])
             self.say(f"Every page now works from {shape}. FM27 itself hasn't changed, so set it there too." if what == "use" else f"Back to {shape}, the formation in FM27.")
             return
-        if what == "move" and self.draft and rest in formation.targets(self.draft, spot):
-            self.draft, spot = formation.move(self.draft, spot, rest)
+        if not self.draft:
+            return
+        if what == "side":
+            self.side = int(rest == "out")
+        elif what == "move" and rest in formation.targets(self.guard if self.side else self.draft, spot):
+            if self.side:
+                self.guard = self.guard[:spot] + [rest] + self.guard[spot + 1:]
+            else:
+                self.draft, self.guard, spot = formation.shift(self.draft, self.guard, spot, rest)
+        elif what == "load" and self.side:
+            self.guard = formation.drop_into(self.draft, formation.PRESETS[rest])
         elif what == "load":
             self.draft, spot = list(formation.PRESETS[rest]), 0
+            self.guard = formation.guard_for(self.draft, list(zip(*self.set_up())), self.saved_pairs)
         elif what == "reset":
-            self.draft, spot = now, 0
+            (self.draft, self.guard), spot = self.set_up(), 0
         self.show_team(str(spot))
 
     def show_builder(self, spot):
         self.spot = spot
         if self.shapes is None:  # worked out once per save
             self.shapes = {k: formation.assess(v, self.players, self.levels) for k, v in formation.PRESETS.items()}
-        now, team = formation.assess(self.draft, self.players, self.levels), []
-        for i, slot in enumerate(self.draft):
+        now, team, shape = formation.assess(self.draft, self.players, self.levels), [], self.guard if self.side else self.draft
+        if self.side:
+            now = formation.without(now, self.guard, self.players, self.levels)
+        for i, slot in enumerate(shape):
             _, name, edge, fit = now["xi"][i] if now else (slot, "Nobody", 0, 0)
             team.append({"key": str(i), "code": formation.code_of(slot), "title": name.split()[-1], "edge": ui.ACCENT if str(i) == spot else ui.LINE,
                          "tip": f"{name}, {slot}, {formation.signed(edge)} against your league's average. Drag to move this position",
                          "lines": [(slot, ui.MUTED), (formation.signed(edge) if fit >= .9 else "Not his position", ui.grade(edge, 1, .2, -.2, -1) if fit >= .9 else ui.FAIR)]})
-        self.team.show_team(team, spot, {str(i): [formation.code_of(s) for s in formation.targets(self.draft, i)] for i in range(11)})
+        self.team.show_team(team, spot, {str(i): [formation.code_of(s) for s in formation.targets(shape, i)] for i in range(11)})
         self.team.show()
         self.coming_row.hide()
+        self.side_row.show()
+        self.side_btns.button(self.side).setChecked(True)
         self.against.setText("Formation builder")
-        mine = formation.tidy(picker.shape_saved(self.players)[0])
-        self.xi.setHtml(ui.build(formation.page(self.draft, int(spot), mine, formation.tidy(picker.shape_from(self.players)[0]), self.shapes, self.players, self.levels, self.who)))
+        self.xi.setHtml(ui.build(formation.page(self.draft, self.guard, self.side, int(spot), self.set_up(own=True), self.set_up(), self.shapes, self.players, self.levels, self.who,
+                                                known=bool(self.saved_pairs))))
 
     def substitutes(self, lineup, by, minutes):
         """The bench and the changes to make, for the team on show."""
@@ -1742,6 +1774,7 @@ class Overlay(QWidget):
 
     def show_team(self, spot):
         """The suggested team, with one position explained."""
+        self.side_row.setVisible(bool(self.draft) and not self.checking)
         if self.checking:
             self.spot = spot
             self.team.hide()

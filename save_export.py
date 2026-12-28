@@ -70,6 +70,16 @@ def optional(s, name):
         return []
 
 
+def shapes(tactic):
+    """Where each player lines up with the ball and without it. -> [[slot, slot]], or None unless all 11 can be read"""
+    try:
+        slots = {t.number: t for t in tactic.slots}
+        out = [[SLOTS[t.in_possession_positions[0].label.name], SLOTS[slots[t.out_of_possession_position_index].out_of_possession_positions[0].label.name]] for t in slots.values()]
+        return out if len(out) == 11 and len({t.out_of_possession_position_index for t in slots.values()}) == 11 else None
+    except Exception:  # worth having, but not worth losing the rest for
+        return None
+
+
 def try_market(*args):
     try:
         return market(*args)
@@ -317,7 +327,7 @@ def export(path, limits):
                  if w.week_start and today - timedelta(days=6) <= w.week_start <= today + timedelta(days=13)]
         yield {"club": club.club_name, "game_date": day(today), "build": s.info.build,
                "tactic": {"formation": tactic.name.split(" - ")[0], "mentality": tactic.mentality.label.name.replace("_", " ").capitalize(),
-                          "style": tactic.style_name or "", "instructions": {}} if tactic else None,
+                          "style": tactic.style_name or "", "instructions": {}, "shapes": shapes(tactic)} if tactic else None,
                "players": players, "matches": matches, "fixtures": [f for _, f in sorted(coming, key=lambda t: t[0])[:8]], "training": weeks, "standing": standing}
         found = try_market(s, everyone, club.club_uid, team, main_comp, long_term, limits)
         if found:

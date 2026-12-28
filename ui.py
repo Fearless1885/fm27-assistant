@@ -17,7 +17,11 @@ THEMES = {  # blue only for things you can click or that are yours; good, watch 
                      ROW_ON="#33275a", GRASS="#17201f", STRIPE="#1b2725", CHALK="#324540"),
     "light": dict(BACK="#eaeef2", BAR="#ffffff", PANEL="#ffffff", RAISED="#f3f6f9", LINE="#d5dce4", TEXT="#17202b", MUTED="#556173", ACCENT="#175ca8",
                   SOFT="#d2e3f6", ON_ACCENT="#ffffff", GOOD="#14704a", ON_GOOD="#ffffff", FAIR="#805800", POOR="#b03a2a", OFF="#98a2b0", MARKED="#bcd5ef", ROW_ON="#d8e7f7",
-                  GRASS="#d5e8dc", STRIPE="#cbe2d4", CHALK="#f4faf6")}
+                  GRASS="#d5e8dc", STRIPE="#cbe2d4", CHALK="#f4faf6"),
+    "lavender": dict(BACK="#ebe6f7", BAR="#fbfaff", PANEL="#fbfaff", RAISED="#f2eefb", LINE="#d8cfec", TEXT="#231a38", MUTED="#5f5577", ACCENT="#6238b0",
+                     SOFT="#e0d5f7", ON_ACCENT="#ffffff", GOOD="#14704a", ON_GOOD="#ffffff", FAIR="#7a5400", POOR="#ab3528", OFF="#a096b5", MARKED="#cdbcf0",
+                     ROW_ON="#e4dbf8", GRASS="#d8e8df", STRIPE="#cfe2d7", CHALK="#f4faf6")}
+PALE = {"light", "lavender"}
 
 
 def app_icon():
@@ -45,7 +49,7 @@ def app_icon():
 def set_theme(name):
     globals().update(THEMES[name])
     if QGuiApplication.instance():  # tick boxes, menus and sliders are drawn by Qt itself
-        QGuiApplication.styleHints().setColorScheme(Qt.ColorScheme.Light if name == "light" else Qt.ColorScheme.Dark)
+        QGuiApplication.styleHints().setColorScheme(Qt.ColorScheme.Light if name in PALE else Qt.ColorScheme.Dark)
 
 
 set_theme("dark")
