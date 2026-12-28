@@ -1,0 +1,988 @@
+"""FM27 assistant overlay.  Ctrl+Shift+S scans the game, Ctrl+Shift+H hides or shows the overlay."""
+import argparse
+import ctypes
+import gc
+import os
+import sys
+from ctypes import wintypes
+from datetime import datetime
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # otherwise numpy reserves about 600 MB it never uses
+import cv2
+import numpy as np
+from PySide6.QtCore import QAbstractNativeEventFilter, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QApplication, QBoxLayout, QHBoxLayout, QHeaderView, QLabel, QPushButton, QSizeGrip,
+                               QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
+
+import analysis
+import capture
+import coach
+import market
+import picker
+import reader
+import report
+import saves
+import scorecard
+import settings
+import today
+import ui
+import update
+from store import DATA, Store
+from ui import grid, head, items, lead, link, muted, note, para
+
+SCAN, HIDE = 1, 2
+
+
+class Job(QThread):
+    """Runs slow work off the UI thread."""
+    done, failed = Signal(object), Signal(str)
+
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+
+    def run(self):
+        try:
+            self.done.emit(self.fn())
+        except (capture.CaptureError, reader.ReadError, saves.SaveError, update.UpdateError, ValueError) as e:
+            self.failed.emit(str(e))
+        except Exception as e:  # show it in the overlay rather than dying silently behind the game
+            self.failed.emit(f"Unexpected problem: {type(e).__name__}: {e}")
+
+
+class Hotkeys(QAbstractNativeEventFilter):
+    def __init__(self, actions):
+        super().__init__()
+        self.actions = actions
+
+    def nativeEventFilter(self, _type, message):
+        msg = wintypes.MSG.from_address(int(message))
+        if msg.message == 0x0312 and msg.wParam in self.actions:
+            self.actions[msg.wParam]()
+            return True, 0
+        return False, 0
+
+
+def when(date):
+    return datetime.strptime(date, "%d %b %Y")
+
+
+def scan(image=None):
+    img, build = (image, None) if image is not None else capture.grab()
+    try:
+        return img, build, "squad", reader.read_squad(img)
+    except reader.ReadError:
+        other = reader.read_other(img)
+        return img, build, other["kind"], other
+
+
+class Overlay(QWidget):
+    def __init__(self, store):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.store, self.jobs, self.drag = store, set(), None
+        self.options_set = settings.load(store.folder)
+        self.scan_id = self.game_date = self.advice = self.review = None
+        self.model_path = store.folder / "models" / "rating.json"
+        self.notes, self.players, self.plan, self.best, self.position = [], [], [], [], None
+        self.opponent = self.market_facts = None
+        self.focus, self.sessions, self.levels, self.marks, self.moves, self.league = [], [], None, {}, {}, {}
+        self.changes, self.todo, self.waiting, self.opened, self.card_uid, self.spot = [], [], [], set(), None, None
+        self.clock_date = self.strip = self.strip_read = self.new_version = None  # the date FM27 shows, and the pixels it came from
+        self.looking, self.wide = False, None
+        self.unload = QTimer(self, interval=120_000, singleShot=True, timeout=self.free_reader)
+
+        root = QWidget(objectName="root")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(root)
+        box = QVBoxLayout(root)
+
+        box.setContentsMargins(12, 10, 12, 8)
+        top = QHBoxLayout()
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        self.title, self.sub = QLabel("FM27 Assistant", objectName="title"), QLabel(objectName="sub")
+        names.addWidget(self.title)
+        names.addWidget(self.sub)
+        top.addLayout(names, 1)
+        self.scan_btn = QPushButton("Scan", clicked=lambda: self.scan())
+        self.scan_btn.setToolTip("Read the screen FM27 is showing (Ctrl+Shift+S)")
+        self.import_btn = QPushButton("Import save", clicked=lambda: self.import_save(manual=True))
+        self.import_btn.setToolTip("Happens by itself whenever you save in FM27")
+        hide = QPushButton("\ue921", objectName="icon", clicked=self.hide)
+        hide.setToolTip("Hide (Ctrl+Shift+H brings it back)")
+        leave = QPushButton("\ue8bb", objectName="icon", clicked=QApplication.quit)
+        leave.setToolTip("Quit")
+        self.update_btn = QPushButton("Update", clicked=self.install_update, visible=False)
+        self.update_btn.setToolTip("A newer version of the assistant is ready to install")
+        self.move_btn = QPushButton("\ue7f4", objectName="icon", clicked=self.other_screen, visible=len(QApplication.screens()) > 1)
+        self.move_btn.setToolTip("Move to your other screen")
+        gear = QPushButton("\ue713", objectName="icon", clicked=self.open_settings)
+        gear.setToolTip("Settings")
+        for b in (self.update_btn, self.scan_btn, self.import_btn, self.move_btn, gear, hide, leave):
+            top.addWidget(b, 0, Qt.AlignTop)
+        box.addLayout(top)
+
+        self.tabs, self.today, self.card = QTabWidget(), ui.page(), ui.page()
+        self.card.setObjectName("card")
+        self.card.hide()
+        self.results, self.xi, self.training = ui.page(), ui.page(), ui.page()
+        self.pitch, self.options, self.team, self.against = ui.Pitch(), ui.page(), ui.Pitch(), QLabel(objectName="against")
+        self.pitch.chosen.connect(self.show_position)
+        self.team.chosen.connect(self.show_team)
+        for page in (self.today, self.card, self.results, self.xi, self.training, self.options):
+            page.anchorClicked.connect(self.follow)
+
+        def stack(*parts):
+            page = QWidget()
+            col = QVBoxLayout(page)
+            col.setContentsMargins(0, 8, 0, 0)
+            for x in parts[:-1]:
+                col.addWidget(x)
+            col.addWidget(parts[-1], 1)
+            return page
+
+        self.table = QTableWidget(0, 5)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SingleSelection)
+        self.table.setFocusPolicy(Qt.ClickFocus)
+        self.table.horizontalHeader().setHighlightSections(False)
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.table.itemSelectionChanged.connect(self.show_player)
+        self.table.verticalHeader().hide()
+        self.table.setShowGrid(False)
+        self.table.itemChanged.connect(self.corrected)
+        self.pages = {"next": stack(self.against, self.team, self.xi), "report": self.results, "training": self.training,
+                      "planner": stack(self.pitch, self.options), "squad": stack(self.table)}
+        for key, name in (("next", "Next match"), ("report", "Report"), ("training", "Training"), ("planner", "Planner"), ("squad", "Squad")):
+            self.tabs.addTab(self.pages[key], name)
+        self.body = QBoxLayout(QBoxLayout.TopToBottom)
+        self.body.setSpacing(10)
+        self.body.addWidget(self.tabs, 3)
+        self.body.addWidget(self.card, 2)
+        box.addLayout(self.body, 1)
+        self.arrange(False)
+
+        foot = QHBoxLayout()
+        self.status = QLabel(objectName="status")
+        self.status.setWordWrap(True)
+        foot.addWidget(self.status, 1)
+        foot.addWidget(QSizeGrip(self), 0, Qt.AlignBottom)
+        box.addLayout(foot)
+        ui.set_scale(1.0)
+        self.resize(540, 800)
+        self.apply_look()
+        self.saving = QTimer(self, interval=800, singleShot=True, timeout=self.remember_place)
+        self.restore_place()
+        self.last_save = self.seen_save = None
+        self.reload()
+
+    # window
+    def mousePressEvent(self, e):
+        self.drag = e.globalPosition().toPoint() - self.pos()
+
+    def mouseMoveEvent(self, e):
+        if self.drag and e.buttons() & Qt.LeftButton:
+            self.move(e.globalPosition().toPoint() - self.drag)
+
+    def arrange(self, wide):
+        """Narrow: Today is the first tab and the player card opens underneath. Wide: Today, the pages and the card sit side by side."""
+        if wide == self.wide:
+            return
+        self.wide = wide
+        if wide:
+            self.tabs.removeTab(self.tabs.indexOf(self.today))
+            self.body.insertWidget(0, self.today, 2)
+            self.today.show()
+        else:
+            self.body.removeWidget(self.today)
+            self.tabs.insertTab(0, self.today, "Today")
+            self.tabs.setCurrentIndex(0)
+        self.pages["today"] = self.today
+        self.body.setDirection(QBoxLayout.LeftToRight if wide else QBoxLayout.TopToBottom)
+
+    def resizeEvent(self, e):
+        self.arrange(self.width() >= 1050 * ui.SCALE)
+        self.saving.start() if hasattr(self, "saving") else None
+
+    def moveEvent(self, e):
+        self.saving.start() if hasattr(self, "saving") else None
+
+    def remember_place(self):
+        if self.isVisible():
+            self.options_set["place"] = [self.x(), self.y(), self.width(), self.height()]
+            settings.save(self.store.folder, self.options_set)
+
+    def restore_place(self):
+        """Open where it was last time, unless that screen has gone."""
+        at = self.options_set["place"]
+        if at and any(s.availableGeometry().contains(at[0] + at[2] // 2, at[1] + 20) for s in QApplication.screens()):
+            self.setGeometry(*at)
+
+    def other_screen(self):
+        """To the next screen, opened out to show everything at once. Back on the main screen it is small again."""
+        screens = QApplication.screens()
+        to = screens[(screens.index(self.screen()) + 1) % len(screens)]
+        room = to.availableGeometry()
+        w, h = (540, 800) if to == QApplication.primaryScreen() else (min(1500, room.width() - 60), min(1000, room.height() - 60))
+        w = min(round(w * ui.SCALE), room.width())
+        self.setGeometry(room.x() + (room.width() - w) // 2, room.y() + (room.height() - h) // 2, w, h)
+
+    def toggle(self):
+        self.setVisible(not self.isVisible())
+
+    def say(self, text):
+        self.status.setText(text)
+
+    # settings
+    def apply_look(self):
+        self.resize(round(self.width() * self.options_set["text"] / ui.SCALE), self.height())  # bigger text needs a wider window
+        ui.set_scale(self.options_set["text"])
+        self.setStyleSheet(ui.scaled(ui.STYLE))
+        self.table.verticalHeader().setDefaultSectionSize(round(31 * ui.SCALE))
+        self.setWindowOpacity(self.options_set["opacity"])
+        # Off top it is an ordinary window with a taskbar button, so it can't get lost behind others.
+        flags = Qt.FramelessWindowHint | (Qt.WindowStaysOnTopHint | Qt.Tool if self.options_set["on_top"] else Qt.Window)
+        if self.windowFlags() != flags:
+            showing = self.isVisible()
+            self.setWindowFlags(flags)
+            self.setVisible(showing)
+
+    def open_settings(self):
+        self.settings = settings.Window(self, self.options_set, update.VERSION, saves.reader_version())
+        self.settings.setStyleSheet(ui.scaled(ui.STYLE))
+        self.settings.saved.connect(self.settings_saved)
+        self.settings.update_reader.connect(self.update_reader)
+        self.settings.update_app.connect(self.update_app)
+        self.settings.open()
+
+    def settings_saved(self, new):
+        old, new = self.options_set, self.options_set | new
+        self.options_set = new
+        settings.save(self.store.folder, new)
+        self.apply_look()
+        self.reload()
+        self.say("Settings saved.")
+        if any(old[k] != new[k] for k in ("budget", "wage_room")):  # who is affordable is worked out while reading the save
+            if self.import_btn.isEnabled():
+                self.import_save()
+            else:  # one is already running with the old limits: have the watcher import again after it
+                self.last_save = None
+
+    def update_reader(self):
+        if not self.import_btn.isEnabled():
+            self.settings.reader.setText("Wait for the save import to finish, then try again.")
+            return
+        self.import_btn.setEnabled(False)  # nothing may read a save while the reader is being replaced
+        self.settings.check.setEnabled(False)
+        self.settings.reader.setText("Checking…")
+        found = saves.newest(getattr(self, "save_folder", None))
+        self.start(lambda: saves.update_reader(found and found[0]), self.reader_checked, self.reader_checked)
+
+    def reader_checked(self, message):
+        self.import_btn.setEnabled(True)
+        self.say(message)
+        self.settings.reader.setText(message)
+        self.settings.reader.setWordWrap(True)
+        self.settings.check.setEnabled(True)
+        if message.startswith("Updated"):
+            self.import_save()
+
+    def update_app(self):
+        if self.new_version:
+            self.install_update()
+            return
+        self.settings.app_btn.setEnabled(False)
+        self.settings.app.setText("Checking…")
+        self.start(update.latest, self.app_checked, self.app_problem)
+
+    def app_checked(self, version):
+        """version: the newer one, or None. Also runs once by itself at startup, before Settings has ever been opened."""
+        self.new_version = version
+        self.update_btn.setVisible(bool(version))
+        if hasattr(self, "settings"):
+            self.settings.app_btn.setEnabled(True)
+            self.settings.app.setText(f"Version {version} is available" if version else f"You have the newest version ({update.VERSION}).")
+            self.settings.app_btn.setText("Install it" if version else "Check for an update")
+
+    def app_problem(self, msg):
+        self.say(msg)
+        self.update_btn.setEnabled(True)
+        if hasattr(self, "settings"):
+            self.settings.app.setText(msg)
+            self.settings.app_btn.setEnabled(True)
+
+    def install_update(self):
+        if not self.import_btn.isEnabled():
+            self.say("Wait for the save import to finish, then try again.")
+            return
+        self.update_btn.setEnabled(False)
+        self.say("Installing the update…")
+        self.start(lambda: update.install(self.new_version), self.updated, self.app_problem)
+
+    def updated(self, version):
+        self.say(f"Updated to {version}. Restarting…")
+        self.remember_place()
+        update.restart()
+        QApplication.quit()
+
+    # FM27's own date, read from its top bar between saves
+    def watch_clock(self):
+        self.clock_timer = QTimer(self, interval=8000, timeout=self.look)
+        self.clock_timer.start()
+
+    def look(self):
+        if self.looking or not self.options_set["clock"] or not self.players:
+            return
+        self.looking = True
+
+        def grab():
+            try:
+                return reader.clock(capture.grab()[0])
+            except capture.CaptureError:  # FM27 is closed or minimised
+                return None
+        self.start(grab, self.looked, self.look_failed)
+
+    def look_failed(self, _msg):
+        self.looking = False
+
+    def looked(self, strip):
+        """Read the date only once the bar has changed and then stayed still."""
+        self.looking = False
+        same = lambda a, b: a is not None and b is not None and a.shape == b.shape and np.count_nonzero(cv2.absdiff(a, b) > 60) < 15
+        still, self.strip = same(strip, self.strip), strip
+        if strip is None or not still or same(strip, self.strip_read):
+            return
+        self.strip_read, self.looking = strip, True
+        self.unload.start()
+        self.start(lambda: reader.read_clock(strip), self.clock_read, self.look_failed)
+
+    def clock_read(self, date):
+        self.looking = False
+        saved = self.store.latest_save()[1]
+        if not date or not saved or not 0 <= (when(date) - when(saved)).days <= 45:  # misread, or a different career is open
+            return
+        old, self.clock_date = self.clock_date, date
+        if date != old:
+            waiting = len(self.waiting)
+            self.reload()
+            if len(self.waiting) > waiting:
+                self.say(f"You've played {self.waiting[-1]['opponent']}. Save in FM27 to bring in the result.")
+
+    def start(self, fn, done, failed):
+        job = Job(fn)
+        self.jobs.add(job)
+        job.done.connect(done)
+        job.failed.connect(failed)
+        job.finished.connect(lambda: self.jobs.discard(job))
+        job.start()
+
+    # save import
+    def watch(self, folder=None):
+        """Import whenever a save finishes writing (unchanged between two looks)."""
+        self.save_folder = folder
+        self.timer = QTimer(self, interval=4000, timeout=self.check_save)
+        self.timer.start()
+
+    def check_save(self):
+        found = saves.newest(self.save_folder)
+        if found and found == self.seen_save and found != self.last_save:
+            self.import_save(found)
+        self.seen_save = found
+
+    def import_save(self, found=None, manual=False):
+        if not self.import_btn.isEnabled():
+            return
+        found = found or saves.newest(getattr(self, "save_folder", None))
+        if not found:
+            self.say("No FM27 saves found in your Documents folder.")
+            return
+        self.last_save = found
+        self.import_btn.setEnabled(False)
+        self.say(f"Importing {found[0].stem}…")
+        limits = {k: self.options_set[k] for k in ("budget", "wage_room")}
+        self.start(lambda: (found[0], saves.read(found[0], getattr(self, "snapshots", None), limits)), self.imported, self.import_failed)
+
+    def import_failed(self, msg):
+        self.import_btn.setEnabled(True)
+        self.say(msg)
+
+    def imported(self, result):
+        path, data = result
+        self.import_btn.setEnabled(True)
+        last, before = self.store.matches()[:1], self.store.last_build()
+        self.store.import_save(data, saves.career(path))
+        if data.get("market"):
+            self.store.save_market(saves.career(path), data["market"])
+        size, problems, build = len(data["players"]), data.get("problems"), data["build"]
+        del data, result
+        self.reload()
+        now = self.store.matches()[:1]
+        if now and (not last or now[0]["date"] != last[0]["date"]):  # a match has been played: show its report
+            self.go("report")
+            self.say(f"New result against {now[0]['opponent']}. The report, next match and training pages are up to date.")
+        else:
+            self.say(f"Up to date with your {self.game_date} save ({size} players).")
+        if problems:
+            self.say(f"Imported, but couldn't read: {', '.join(problems)}. FM27 may have updated. Open Settings to check for a save reader update.")
+        elif before and before != build:
+            self.say(f"FM27 has updated to {build.split('+')[0]}. Your save still reads normally.")
+        if self.model_path.is_relative_to(DATA):
+            self.start(saves.retrain_if_due, self.retrained, self.say)
+
+    def retrained(self, trained):
+        if trained:
+            self.reload()
+            self.say("Retrained the rating model on your latest save.")
+
+    def reload(self):
+        """Rebuild every page from the latest save. The player database is read, used and dropped again."""
+        picker.use_model(self.model_path)
+        career, date, players, detail = self.store.latest_save()
+        db = self.store.market() if players else None
+        self.plan, self.best, self.opponent, self.focus, self.sessions, self.market_facts = [], [], None, [], [], None
+        self.levels, self.league = (picker.league_levels(db["rivals"]), today.league_attributes(db["rivals"])) if db else (None, {})
+        if self.clock_date and (not date or when(self.clock_date) < when(date)):
+            self.clock_date = None
+        done = {m["date"] for m in self.store.matches()}
+        gone = lambda d: d in done or bool(self.clock_date) and when(d) < when(self.clock_date)
+        self.waiting = [f for f in detail.get("fixtures", []) if f["date"] not in done and gone(f["date"])]
+        if db:
+            shape, ms = picker.shape_from(players)[0], self.store.matches()
+            try:
+                self.marks, own = self.store.marks(), {p["uid"] for p in players if p.get("uid")}
+                on, s = {t["uid"]: t for t in db["targets"]}, self.options_set
+                for uid, m in self.marks.items():
+                    m["deal"] = {k: on[uid][k] for k in ("fee", "wage")} if uid in on and uid not in own else None
+                    m["now"] = "signed" if uid in own else "available" if uid in on else "gone"
+                self.plan = market.suggest(players, db, shape, loans=2 if s["loans"] else 0, ages=(s["min_age"], s["max_age"]),
+                                           skip={u for u, m in self.marks.items() if m["status"] == "out"})
+            except ValueError as e:
+                self.say(str(e))
+            self.best = [p["name"] for n in self.plan for p in n["depth"] if p["first"]]
+            new = self.store.new_targets(career, date, [t["uid"] for n in self.plan for t in n["signings"] + n["loans"]])
+            for t in (t for n in self.plan for t in n["signings"] + n["loans"]):
+                t["new"] = t["uid"] in new
+            lineup = []
+            try:
+                lineup = picker.advise([dict(p) for p in players], date, None, ms)["lineup"]
+            except ValueError:
+                pass
+            self.focus, self.sessions = coach.focus(players, db, lineup), coach.sessions(ms, detail, date)
+            them = db.get("opponent")
+            if them:
+                self.opponent = {k: them[k] for k in ("name", "date", "home", "results")} | {"read": coach.read_opponent(players, db)}
+            self.market_facts = {"n": len(db["targets"]), "budget": db["budget"], "wage_room": db["wage_room"], "date": date}
+            if them and gone(them["date"]):  # played since this save
+                nxt = next((f for f in detail["fixtures"] if not gone(f["date"])), None)
+                self.opponent = {**nxt, "name": nxt["opponent"], "results": [], "read": None} if nxt else None
+            del db
+        scorecard.record(self.store, self.model_path)
+        self.load_latest()
+        self.show_position(self.position if any(n["slot"] == self.position for n in self.plan) else self.plan[0]["slot"] if self.plan else None)
+        self.sub.setText(f"{detail['club']}, {self.clock_date or date}" if detail else "")
+        self.refresh_today()
+        self.show_card(self.card_uid)
+        gc.collect()
+
+    def free_reader(self):
+        reader.unload()
+        gc.collect()
+
+    # links
+    def go(self, page):
+        self.tabs.setCurrentWidget(self.pages[page])  # when wide, Today is always in view and this does nothing for it
+
+    def who(self, name):
+        """A player's name that opens his card, if we have his details."""
+        uid = self.uids.get(name)
+        return f"<b>{link(name, f'player:{uid}', ui.TEXT)}</b>" if uid else f"<b>{ui.esc(name)}</b>"
+
+    def more(self, key, title, parts):
+        """Detail that stays folded away until asked for. key: page.name"""
+        on = key in self.opened
+        return ["<p style='margin:8px 2px 6px 2px'>" + link(("Hide " if on else "Show ") + title, f"more:{key}") + "</p>", *(parts if on else [])]
+
+    def follow(self, url):
+        kind, _, rest = url.toString().partition(":")
+        page = self.sender()
+        bar = page.verticalScrollBar() if isinstance(page, QTextBrowser) else None
+        at = bar.value() if bar else 0
+        if kind == "back":
+            self.show_position(self.position)
+        elif kind == "go":
+            self.go(rest)
+        elif kind == "pos":
+            self.go("planner")
+            self.show_position(rest)
+        elif kind == "player":
+            self.show_card(int(rest))
+        elif kind == "close":
+            self.show_card(None)
+        elif kind == "more":
+            self.opened ^= {rest}
+            {"next": lambda: self.show_team(self.spot), "report": self.refresh_matches, "training": self.refresh_training,
+             "planner": lambda: self.show_position(self.position)}[rest.split(".")[0]]()
+        elif kind in ("done", "ignore"):
+            t = self.todo[int(rest)]
+            self.store.settle(t["key"], kind, self.clock_date or self.game_date)
+            self.refresh_today()
+            self.say("Marked as done." if kind == "done" else "You won't see that again unless you bring it back.")
+        elif kind == "unhide":
+            self.store.settle(None, None, None)
+            self.refresh_today()
+        else:
+            self.planner_link(kind, rest)
+        if bar and kind in ("more", "done", "ignore", "short", "out", "forget", "restore"):
+            bar.setValue(at)
+
+    # today
+    def refresh_today(self):
+        date, detail = self.store.latest_save()[1], self.store.save_detail()
+        if not detail:
+            self.today.setHtml(para("") + para("Save your game in FM27 and your to-do list appears here."))
+            return
+        o, now = self.opponent, self.clock_date or date
+        out = [lead(f"{o['name']} {'at home' if o['home'] else 'away'}, {o['date']}" if o else "No match scheduled")]
+        if self.waiting:
+            out += [head("Save your game"), para(f"You've played {report.names(f['opponent'] for f in self.waiting)} since your last save. "
+                                                 "Save in FM27 and the result comes in by itself.")]
+        everything = today.advice(self.changes, o, self.sessions, self.notes, self.plan, self.marks)
+        off = today.hidden(self.store.settled(), lambda d: (when(now) - when(d)).days)
+        self.todo = [t for t in everything if t["key"] not in off]
+        out += [head("What to do now"), today.rows(self.todo[:6]) if self.todo else para("Nothing needs changing. Save after your next match for new advice.")]
+        if len(self.todo) < len(everything):
+            out.append("<p>" + muted(f"{len(everything) - len(self.todo)} done or ignored.") + " " + link("Bring them back", "unhide:") + "</p>")
+        ms, facts = self.store.matches(), []
+        if ms:
+            facts += [("Last result", link(f"{ms[0]['opponent']} {ms[0]['score'][0]}–{ms[0]['score'][1]}", "go:report", ui.TEXT)),
+                      ("Form", "<span>" + "&nbsp;&nbsp;".join(ui.chip(*ui.outcome(m["score"])) for m in ms[:6]) + "&nbsp;&nbsp;" + muted("newest first") + "</span>")]
+        if self.plan:
+            for label, n in (("Weakest position", self.plan[0]), ("Strongest position", self.plan[-1])):
+                facts.append((label, "<span>" + link(n["slot"], f"pos:{n['slot']}", ui.TEXT) + "&nbsp;&nbsp;" + muted(f"{ui.nth(n['rank'])} of {n['of']}") + "</span>"))
+        if self.market_facts:
+            facts.append(("To spend", f"£{self.market_facts['budget']:,}, plus £{self.market_facts['wage_room']:,} a week"))
+        out += [head("At a glance"), grid([(muted(a), b) for a, b in facts], None, (), (140, None)),
+                note(f"From your save on {date}." + (f" FM27 is now at {now}." if now != date else ""))]
+        self.today.setHtml(ui.build(out))
+
+    # player card
+    def show_card(self, uid):
+        p = next((p for p in self.players if uid and p.get("uid") == uid and p.get("attrs")), None)
+        self.card_uid = uid if p else None
+        self.card.setVisible(bool(p))
+        if p:
+            self.card.setHtml(today.card(p, picker.shape_from(self.players)[0], self.levels, self.league, self.store.matches(), self.moves.get(p["name"])))
+
+    # planner
+    def planner_link(self, kind, rest):
+        if kind == "compare":
+            self.show_comparison(int(rest))
+        elif kind == "restore":
+            for uid in [u for u, m in self.marks.items() if m["status"] == "out"]:
+                self.store.mark(uid, None)
+            self.reload()
+        elif kind == "copy":
+            uid = int(rest)
+            name = next((t["name"] for n in self.plan for t in n["signings"] + n["loans"] if t["uid"] == uid), None) or \
+                self.marks.get(uid, {}).get("name") or next((k for k, v in self.uids.items() if v == uid), None)
+            if name:
+                QApplication.clipboard().setText(name)
+                self.say(f"Copied {name}. Paste it into FM27's search.")
+        elif kind in ("short", "out", "forget"):
+            uid = int(rest)
+            t = next((t for n in self.plan for t in n["signings"] + n["loans"] if t["uid"] == uid), None) or self.marks.get(uid, {})
+            self.store.mark(uid, None if kind == "forget" else kind, {k: t.get(k) for k in ("name", "age", "club", "position")})
+            self.reload()
+            self.say(f"{t.get('name', 'Player')} " + {"short": "added to your shortlist.", "out": "ruled out. The next best option takes his place.",
+                                                      "forget": "removed from your shortlist."}[kind])
+
+    def show_comparison(self, uid):
+        """A target beside the player he would replace."""
+        n = next((n for n in self.plan if n["slot"] == self.position), None)
+        db = self.store.market()
+        t = next((t for t in (db or {}).get("targets", ()) if t["uid"] == uid), None)
+        ours = next((p for p in self.store.latest_save()[2] if n and p["name"] == n["starter_name"]), None)
+        if not t or not ours:
+            self.say("That player is no longer available.")
+            return
+        mark = lambda a, b: f"<span style='color:{ui.GOOD}'><b>{a}</b></span>" if a > b else f"<span>{a}</span>"
+        rows = [(name, mark(a, b), mark(b, a), "" if avg is None else f"{avg:.0f}") for name, a, b, avg in market.compare(t, ours, n["code"], db["rivals"])]
+        q = [market.quality(p, n["code"]) for p in (t, ours)]
+        self.options.setHtml(ui.build([head(f"{t['name']} or {ours['name']}", n["slot"]),
+            grid([("Rating here", f"<b>{q[0]:.1f}</b>", f"<b>{q[1]:.1f}</b>", f"{self.levels[n['code']]:.1f}" if self.levels and n["code"] in self.levels else ""),
+                  ("Age", t["age"], ours["age"], ""), ("Wage a week", f"£{t['wage']:,}" if t["wage"] else "?", f"£{int(ours['wage']):,}" if ours["wage"] else "?", ""), *rows],
+                 ("", t["name"], ours["name"], "League"), (1, 2, 3), (None, 95, 95, 55)),
+            note("The attributes that matter most for match ratings in this position, most important first."),
+            para("") + "<p>" + ui.link("Back to the position", "back:") + "</p>"]))
+
+    def show_position(self, slot):
+        self.position = slot
+        self.pitch.setVisible(bool(self.plan))
+        self.pitch.show_plan(self.plan, slot)
+        n = next((n for n in self.plan if n["slot"] == slot), None)
+        if not n:
+            self.options.setHtml(para("Save your game in FM27 and your squad plan appears here."))
+            return
+        f = self.market_facts
+        out = [head(n["slot"], f"first choice {ui.nth(n['rank'])} of {n['of']} in your league"),
+               para({"none": "No cover: nobody else who knows this position is free to step in.",
+                     "weak": "Weak cover: the best alternative is more than a point below your first choice.",
+                     "good": f"{n['spare']} player{'s' if n['spare'] != 1 else ''} can step in, the best of them within a point of your first choice or better."}[n["state"]]),
+               grid([(self.who(p["name"]) if p["first"] else "<span>" + link(p["name"], f"player:{self.uids.get(p['name'], 0)}", ui.TEXT) + "</span> " + (muted(f"first choice at {p['elsewhere']}") if p["elsewhere"] else ""), p["age"], f"{p['rating']:.1f}", "On loan" if p["on_loan"] else p["expires"][3:],
+                      link("Copy name", f"copy:{self.uids[p['name']]}") if p["name"] in self.uids else "")
+                     for p in n["depth"]] or [("No recognised player", "", "", "", "")], ("Your depth", "Age", "Rating", "Contract", ""), (1, 2, 3, 4), (None, 40, 50, 65, 75))]
+        if n["signings"] or n["loans"]:
+            out.append(para(("You can spend:", f"£{f['budget']:,} on fees and £{f['wage_room']:,} a week on wages. Players within both come first.")))
+        for title, ts in (("Sign", n["signings"]), ("Loan", n["loans"])):
+            if ts:
+                out.append(head(title))
+                out.append(grid([(f"<b>{ui.esc(t['name'])}</b>, {t['age']}" + (f" <span style='color:{ui.ACCENT}'>new</span>" if t["new"] else "")
+                                  + f"<br>{ui.esc(t['why'][0].upper() + t['why'][1:])}<br>{muted(t['position'] + '. ' + (lambda s: s[0].upper() + s[1:])(', '.join(market.terms(t))))}"
+                                  + ("" if t["affordable"] else f"<br><span style='color:{ui.FAIR}'>Over your budget</span>")
+                                  + (f"<br><span style='color:{ui.FAIR}'>{ui.esc(market.warning(t))}</span>" if market.warning(t) else "")
+                                  + "<br>" + "&nbsp;&nbsp;&nbsp;".join((ui.link("Compare", f"compare:{t['uid']}"), ui.link("Copy name", f"copy:{t['uid']}"),
+                                      muted("On your shortlist") if self.marks.get(t["uid"], {}).get("status") == "short" else ui.link("Shortlist", f"short:{t['uid']}"),
+                                      ui.link("Rule out", f"out:{t['uid']}", ui.MUTED))), f"{t['rating']:.1f}")
+                                 for t in ts], None, (1,), (None, 45)))
+        if not n["signings"] and not n["loans"]:
+            out.append(para("No realistic player in the database would improve this position."))
+        short = [(u, m) for u, m in self.marks.items() if m["status"] == "short"]
+        if short:
+            out += [head("Your shortlist"), grid([(f"<b>{ui.esc(m['name'])}</b>, {m['age']}<br>{muted((m['position'] or '') + '. ' + (m['club'] or 'Free agent'))}",
+                                                   f"<span style='color:{ui.GOOD}'>Signed</span>" if m["now"] == "signed" else "Available" if m["now"] == "available" else muted("No longer realistic"),
+                                                   ui.link("Copy name", f"copy:{u}"), ui.link("Remove", f"forget:{u}", ui.MUTED)) for u, m in short], None, (1, 2, 3), (None, 120, 80, 60))]
+        deals = [m["deal"] for _, m in short if m["deal"]]
+        if deals:
+            b = market.bill(deals, f)
+            over = [text for left, text in ((b["fee_left"], f"£{-b['fee_left']:,} over on fees"), (b["wage_left"], f"£{-b['wage_left']:,} a week over on wages")) if left < 0]
+            out.append(para((f"Signing {'all ' + str(len(deals)) if len(deals) > 1 else 'him'}:", f"£{b['fees']:,} in fees and £{b['wages']:,} a week.")).replace("</p>",
+                f" <span style='color:{ui.FAIR if over else ui.GOOD}'>{'That is ' + ' and '.join(over) if over else 'Within your budget'}.</span></p>")
+                + (note(f"Wages aren't known for {b['unknown']} of them.") if b["unknown"] else ""))
+        gone = sum(m["status"] == "out" for m in self.marks.values())
+        if gone:
+            out.append("<p>" + muted(f"{gone} player{'s' if gone > 1 else ''} ruled out.") + " " + ui.link("Bring them back", "restore:") + "</p>")
+        out += self.more("planner.how", "how this works", [note(
+            f"{f['n']:,} realistic players checked. The budgets come from your save unless you set your own in Settings. Ratings use exact "
+            "attributes, even for players you haven't scouted. Potential isn't used. Scout before you bid: asking prices, wage demands and "
+            "interest aren't in the save.")])
+        self.options.setHtml(ui.build(out))
+
+    # training
+    def progress_html(self):
+        found, self.moves = self.store.earlier_attributes(), {}
+        if not found:
+            return [head("Progress"), para("Player progress appears once you have saves at least three weeks apart in the game.")]
+        since, before = found
+        ps = coach.progress([p for p in self.store.latest_save()[2] if p["senior"]], before)
+        self.moves = {p["name"]: p for p in ps}
+        up, down = [p for p in ps if p["net"] > 0][:6], [p for p in ps[::-1] if p["net"] < 0][:4]
+        weeks = (datetime.strptime(self.store.latest_save()[1], "%d %b %Y") - datetime.strptime(since, "%d %b %Y")).days // 7
+        stalled = [f"{p['name']} ({p['age']})" for p in ps if p["stalled"]] if weeks >= 8 else []  # attributes move slowly
+        out = [head("Progress", f"since {since}")]
+        row = lambda p: (f"{self.who(p['name'])}, {p['age']}<br>{muted(', '.join(p['up'] + p['down']))}",
+                         f"<span style='color:{ui.GOOD if p['net'] > 0 else ui.POOR}'><b>{p['net']:+d}</b></span>")
+        if up or down:
+            out.append(grid([row(p) for p in up + down[::-1]], None, (1,), (None, 45)))
+        else:
+            out.append(para("No visible attribute has changed yet."))
+        if stalled:
+            out.append(para(("Young players not improving:", ", ".join(stalled) + ". Check their playing time and training focus.")))
+        return out
+
+    def refresh_training(self):
+        d = self.store.save_detail()
+        if not d:
+            self.notes = []
+            self.training.setHtml(para("Save your game in FM27 and this fills in by itself."))
+            return
+        self.notes = picker.training_review(self.players, d)
+        todo = self.sessions or self.notes
+        out = [head("Changes to make") if todo else lead("No changes needed to your training this week.")]
+        out.append(items([(s["change"] + ".", s["why"]) for s in self.sessions] + [("", n) for n in self.notes]))
+        if self.focus:
+            out += [head("Individual focus"), grid([(f"{self.who(f['name'])}, {f['age']}<br>{muted(f['why'][0].upper() + f['why'][1:])}", f["focus"])
+                                                    for f in self.focus], None, (1,), (None, 150))]
+        elif self.levels:
+            out += [head("Individual focus"), para("None of your players is clearly below the league's level where it matters most.")]
+        out += self.progress_html()
+        weeks = []
+        for w in d["training"][:2]:
+            weeks += [head(f"Week of {w['start']}", w["name"]), grid([(x["date"][:-5], ", ".join(x["sessions"])) for x in w["days"]], None, (), (60, None))]
+        out += self.more("training.weeks", "planned sessions", weeks + [note("“Other” is a session the save reader can't name yet.")])
+        self.training.setHtml(ui.build(out))
+
+    # scanning
+    def scan(self, image=None):
+        if not self.scan_btn.isEnabled():
+            return
+        self.scan_btn.setEnabled(False)
+        self.unload.start()  # frees the text reader two minutes after the last scan
+        self.say("Reading the screen…")
+        self.start(lambda: scan(image), self.scanned, self.scan_failed)
+
+    def scan_failed(self, msg):
+        self.scan_btn.setEnabled(True)
+        self.say(msg)
+
+    def scanned(self, result):
+        img, build, kind, data = result
+        self.scan_btn.setEnabled(True)
+        if kind != "squad":
+            sid = self.store.add_scan(img, kind, data["game_date"], build, words=data["words"], detail=data["detail"])
+            if kind == "match" and data["detail"]:
+                self.match_scanned(sid, data["detail"])
+                return
+            if kind == "tactics":
+                self.refresh_matches()
+                self.say("Saved your tactic. Match suggestions will take it into account.")
+                return
+            what = f"{kind} screen" if kind != "other" else "screen"
+            self.say(f"Saved this {what} to your data. For team advice, scan the Squad list.")
+            return
+        self.store.add_scan(img, "squad", data["game_date"], build, data["players"])
+        self.load_latest()
+        msg = f"Read {len(data['players'])} players."
+        if data["warnings"]:
+            msg += f" Check {len(data['warnings'])}: " + "; ".join(data["warnings"][:3])
+        self.say(msg)
+
+    def match_scanned(self, sid, m):
+        side = self.store.add_match(sid, m)
+        self.reload()
+        title = f"{m['home']} {m['score'][0]}-{m['score'][1]} {m['away']}"
+        if side is None:
+            self.say(f"Saved {title}, but I can't tell which team is yours. Scan your Squad list, then this page again.")
+            return
+        n = len(m[side + "_players"])
+        self.say(f"Read {n} player ratings. To add substitutes, scroll the list and scan again.")
+        self.go("report")
+
+    # report
+    def refresh_matches(self):
+        ms, tactic = self.store.matches(), self.store.tactic()
+        self.review = analysis.review(ms, tactic)
+        if not ms:
+            self.results.setHtml(para("After a match, save your game in FM27 and the report appears here. You can also scan the match page."))
+            return
+        m, two = ms[0], ms[:2]
+        saved = self.store.latest_save()[2]
+        name = lambda x: f"{x['opponent']} {x['score'][0]}–{x['score'][1]}"
+        club = self.store.save_detail().get("club") or "Your team"
+        out = [ui.scoreline(club, m["opponent"], m["score"], f"{m['competition']}, {m['date'] or 'date not read'}, {m['venue']}", [x["score"] for x in ms[:6]]),
+               lead(report.headline(*two)), head("Match stats", "you first"), ui.bars([(label, *cells[0]) for label, cells in report.table(two[:1])])]
+        if len(two) > 1:
+            out += self.more("report.before", f"the match before, {name(two[1])}", [ui.bars([(label, *cells[1]) for label, cells in report.table(two)])])
+        out += [head("What stood out"), items(report.points(ms, saved, self.best))]
+        out += [head("Player ratings"), grid([(self.who(x["name"]), x.get("position") or "", " ".join(
+            [f"{x[k]}{s}" for k, s in (("goals", "G"), ("assists", "A")) if x[k]] + ([f"{x['minutes']}'"] if x.get("minutes") else [])), ui.rated(x["rating"]))
+            for x in m["ratings"]], None, (2, 3), (None, 60, 75, 40))]
+        r = self.review
+        out += [head("Recent trend", r["basis"] + "." + (" Too few competitive games to rely on yet." if r["tentative"] else "")),
+                items([(t["change"] + ".", t["why"]) for t in r["tactics"]] + [("", s) for s in r["squad"]])]
+        if len(ms) > 1:
+            out += [head("Results"), grid([(x["date"] or "", x["opponent"], f"{x['score'][0]}–{x['score'][1]}", ui.chip(*ui.outcome(x["score"]))) for x in ms[:8]],
+                                            None, (2, 3), (90, None, 50, 30))]
+        out += self.scorecard_html(ms)
+        if not tactic["instructions"]:
+            out.append(note("Your team instructions aren't in the save. Open them in FM27 and press Scan so suggestions can take them into account."))
+        self.results.setHtml(ui.build(out))
+
+    def scorecard_html(self, ms):
+        logged = self.store.predictions()
+        if not logged:
+            return []
+        s = scorecard.summary(ms, logged)
+        out = [head("Prediction scorecard"), para(s["verdict"])]
+        if s["n"]:
+            out += [grid([(label, f"{s['order'][k]:.0%}", f"{s['miss'][k]:.2f}") for k, label in scorecard.METHODS.items()],
+                         ("", "Right order", "Average miss"), (1, 2)),
+                    note("Right order: how often the player expected to do better did. 50% is a coin toss. Average miss: rating points, allowing for "
+                         "how the whole team played.")]
+        if s["picks"]:
+            d, n = s["picks"]
+            out.append(para(f"Starters it would have picked rated {abs(d):.2f} {'higher' if d >= 0 else 'lower'} than your other starters, "
+                            f"allowing for position ({n} match{'es' if n > 1 else ''})."))
+        if s["matches"]:
+            out.append(grid([(x["date"], x["opponent"], f"{x['order']['assistant']:.0%}", "" if x["counts"] else "worked out afterwards" if x["late"] else "friendly, not counted")
+                             for x in s["matches"][:8]], ("Match by match", "", "Right order", ""), (2,)))
+        return out
+
+    # next match
+    def load_latest(self):
+        self.changes = []
+        self.scan_id, self.game_date, self.players = self.store.squad()
+        self.uids = {p["name"]: p["uid"] for p in self.players if p.get("uid")}
+        if not self.players:
+            self.team.hide()
+            self.xi.setHtml(para("Save your game in FM27, or open your Squad list and press Ctrl+Shift+S."))
+            self.refresh_training()
+            self.refresh_matches()
+            return
+        self.fill_squad()
+        self.refresh()
+        self.refresh_training()
+        self.refresh_matches()
+
+    # squad
+    def fill_squad(self):
+        saved = bool(self.players[0].get("attrs"))
+        self.table.blockSignals(True)
+        self.table.setSortingEnabled(False)
+        self.table.clearContents()
+        names = ("Player", "Age", "Plays", "Rating", "Retrain to", "There", "Picked") if saved else ("Player", "Position", "Ability", "Potential", "Picked")
+        self.table.setColumnCount(len(names))
+        self.table.setHorizontalHeaderLabels(names)
+        for c in range(len(names)):
+            self.table.horizontalHeader().setSectionResizeMode(c, QHeaderView.Interactive if c else QHeaderView.Stretch)
+            self.table.setColumnWidth(c, round(ui.SCALE * ((0, 42, 62, 58, 82, 56, 62) if saved else (0, 125, 62, 72, 62))[c]))
+        self.table.setRowCount(len(self.players))
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers if saved else QTableWidget.DoubleClicked | QTableWidget.EditKeyPressed)
+        if saved:
+            self.table.setToolTip("Click a player for his card, or a heading to sort")
+        shape = picker.shape_from(self.players)[0]
+        for r, p in enumerate(self.players):
+            if saved:
+                code, r_ = picker.best_role(p, shape)
+                new = p["retrain"] = picker.retrain(p, shape, self.levels)
+                worth = new and new["gain"] >= market.SOME
+                for c, t in enumerate((p["name"], p["age"], picker.SLOT.get(code, ""), r_ or "", picker.SLOT[new["code"]] if new else "–",
+                                       new["rating"] if new else "", p["picked"])):
+                    cell = ui.Cell(t, decimals=c in (3, 5))
+                    if c == 0:
+                        cell.setData(Qt.UserRole, r)
+                    if c in (4, 5):
+                        cell.setForeground(QColor(ui.GOOD if worth else ui.MUTED))
+                    self.table.setItem(r, c, cell)
+                continue
+            for c, f in enumerate(("name", "position", "ability", "potential", "picked")):
+                self.table.setItem(r, c, QTableWidgetItem("" if p[f] is None else f"{p[f]:g}" if f in ("ability", "potential") else p[f]))
+        self.table.setSortingEnabled(saved)
+        if saved:
+            self.table.sortItems(3, Qt.DescendingOrder)
+        self.table.blockSignals(False)
+
+    def show_player(self):
+        row = self.table.currentRow()
+        if row < 0 or not self.table.item(row, 0) or self.table.item(row, 0).data(Qt.UserRole) is None:
+            return
+        self.show_card(self.players[self.table.item(row, 0).data(Qt.UserRole)].get("uid"))
+
+    def refresh(self):
+        _, _, before = self.store.squad(before=self.scan_id)
+        try:
+            self.advice = picker.advise(self.players, self.game_date, before, self.store.matches())
+        except ValueError as e:
+            self.advice = None
+            self.team.hide()
+            self.xi.setHtml(para(str(e)))
+            return
+        self.store.add_advice(self.scan_id, self.advice)
+        self.changes = coach.swaps(self.players, self.advice)
+        lineup = self.advice["lineup"]
+        self.show_team(next((str(i) for i, x in enumerate(lineup) if x["new"]), "0"))
+
+    def show_team(self, spot):
+        """The suggested team, with one position explained."""
+        a, o, by, self.spot = self.advice, self.opponent, {p["name"]: p for p in self.players}, spot
+        team, ms = [], self.store.matches()
+        for i, x in enumerate(a["lineup"]):
+            low = [n for n in x["notes"] if not n.startswith(("averaging", "ability", "listed"))]
+            form = next((n.split(" in ")[0].replace("averaging", "Form") for n in x["notes"] if n.startswith("averaging")), "")
+            team.append({"key": str(i), "code": next(iter(reader.parse_positions(x["slot"]))), "title": x["name"].split()[-1], "edge": ui.ACCENT if x["new"] else ui.LINE,
+                         "lines": [(x["slot"], ui.MUTED), ("Not match fit", ui.FAIR) if low else ("Comes in", ui.ACCENT) if x["new"] else (form, ui.MUTED)]})
+        self.team.show_team(team, spot)
+        self.team.show()
+        self.against.setText(f"{o['name']} {'at home' if o['home'] else 'away'}, {o['date']}" if o else "Suggested team")
+        out, x = [], a["lineup"][int(spot)]
+        read = o and o["read"]
+        if read:
+            out.append(para(f"On paper you're {read['level']}." if read["level"] != "evenly matched" else "On paper you're evenly matched."))
+        elif o:
+            out.append(note("No detail on this opponent yet. Save your game in FM27 to bring in their squad."))
+        if not a["shape_read"]:
+            out.append(note("Could not read your formation, so this assumes 4-2-3-1."))
+        out += today.pick(by[x["name"]], x["slot"], self.players, {y["name"] for y in a["lineup"]}, self.levels, ms)
+        if x["notes"]:
+            out.append(para((x["name"] + ":", ", ".join(x["notes"]) + ".")))
+        if self.changes:
+            close = [f"{s['in']} or {s['out']} ({s['slot']})" for s in self.changes if s["close"]]
+            out += [head("Team changes"), items([(f"{s['in']} for {s['out']}, {s['slot']}.", s["why"][0].upper() + s["why"][1:] + ".")
+                                                 for s in self.changes if not s["close"]])]
+            if close:
+                out.append(note("Too close to matter: " + ", ".join(close) + "."))
+        if read and read["tips"]:
+            out += [head("Tactics for this opponent"), items([(t["change"] + ".", t["why"]) for t in read["tips"]])]
+        if o and o["results"]:
+            out += [head("Their last results"), grid([(r["date"][:-5], r["opponent"], f"{r['score'][0]}–{r['score'][1]}", ui.chip(*ui.outcome(r["score"])))
+                                                      for r in o["results"]], None, (2, 3), (60, None, 50, 30))]
+        for title, rows in (("Out of your current XI", a["dropped"] if not self.changes else []), ("Watch out for", a["alerts"])):
+            if rows:
+                out += [head(title), items([("", x) for x in rows])]
+        learned = f"Player ratings were learned from {picker.LEARNED['players']} players in your save. " if picker.LEARNED and self.players[0].get("attrs") else ""
+        how = [note(learned + ("Opponent advice is based on the attributes of their likely best players. Their tactic isn't in the save." if o else ""))]
+        if a["changes"]:
+            how = [head("Since the last update"), items([("", x) for x in a["changes"]])] + how
+        self.xi.setHtml(ui.build(out + self.more("next.more", "what changed and how this works", how)))
+
+    def corrected(self, item):
+        field = ("name", "position", "ability", "potential", "picked")[item.column()]
+        p, text = self.players[item.row()], item.text().strip()
+        ok = True
+        if field in ("ability", "potential"):
+            try:
+                value = float(text)
+                ok = 0 <= value <= 5
+            except ValueError:
+                ok = False
+        else:
+            value = text
+            ok = bool(text) if field == "name" else bool(reader.parse_positions(text)) if field == "position" else True
+        if not ok:
+            self.table.blockSignals(True)
+            item.setText(str(p[field] or ""))
+            self.table.blockSignals(False)
+            self.say(f"That isn't a valid {field}, so I kept the old value.")
+            return
+        p[field] = value
+        self.store.correct(p["id"], field, value)
+        self.refresh()
+        self.say(f"Corrected {p['name']}.")
+
+
+def main():
+    if sys.stderr is None:  # started without a console: keep any errors where they can be found
+        DATA.mkdir(parents=True, exist_ok=True)
+        sys.stdout = sys.stderr = open(DATA.parent / "overlay.log", "w", encoding="utf-8", buffering=1)
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--image", help="scan this image file instead of the game")
+    ap.add_argument("--data", help="use another data folder (for testing)")
+    args = ap.parse_args()
+    app = QApplication(sys.argv[:1])
+    app.setStyle("Fusion")
+    app.setQuitOnLastWindowClosed(False)
+    w = Overlay(Store(args.data) if args.data else Store())
+    keys = Hotkeys({SCAN: w.scan, HIDE: w.toggle})
+    app.installNativeEventFilter(keys)
+    mods = 0x0002 | 0x0004 | 0x4000  # Ctrl + Shift, no repeat
+    taken = [n for i, vk, n in ((SCAN, 0x53, "Ctrl+Shift+S"), (HIDE, 0x48, "Ctrl+Shift+H"))
+             if not ctypes.windll.user32.RegisterHotKey(None, i, mods, vk)]
+    if taken:
+        w.say(f"Another app already uses {' and '.join(taken)}. Use the buttons instead.")
+    w.show()
+    if not args.image:
+        w.watch()
+        w.watch_clock()
+        if update.REPO:  # a quiet look for a newer version, once each start
+            w.start(update.latest, w.app_checked, lambda _msg: None)
+    if args.image:
+        img = cv2.imdecode(np.fromfile(args.image, np.uint8), cv2.IMREAD_COLOR)
+        QTimer.singleShot(0, lambda: w.scan(img))
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

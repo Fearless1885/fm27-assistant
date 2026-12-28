@@ -1,0 +1,53 @@
+# FM27 Assistant
+
+An always-on-top assistant for Football Manager 27 on Windows. A fan project, not connected with Sports Interactive or SEGA. Everything it learns stays on your PC.
+
+Needs Python 3.11 for the overlay and Python 3.13 for reading saves (see “Save import” below).
+
+Run `start.bat`. FM27 must be windowed or borderless for the overlay to sit on top.
+
+- **Ctrl+Shift+S** scans the current FM27 screen. **Ctrl+Shift+H** hides or shows the overlay.
+- **Your save is imported automatically** whenever you save in FM27: squad, matches, tactic, fixtures and training. Scans are optional extras, mainly for tactic instructions and stars.
+- Squad list scans need the Player, Position and Ability columns. Picked, Potential, CON, Shp, Fatigue, Mor and Expires improve the advice.
+- Only visible rows are read, so scroll and widen the list to show everyone.
+- Match results: scan the post-match page after scanning your Squad list. Scroll the player list and scan again to add substitutes.
+- Tactics: scan both Team Shape and Team Instructions. In-possession settings are used; out-of-possession ones are only saved as text.
+- Training screens are saved with their text, but don't affect advice yet.
+
+Data is in `%USERPROFILE%\.fm-assistant\data`: `fm.db` (SQLite) and the original images in `scans`.
+
+Each imported in-game day also keeps a snapshot of the whole game world in `data\snapshots`, about 4 MB each, for training models later. Snapshots include values FM hides (exact ability, potential, personality). The advice never uses those.
+
+**Rating model:** `train.py` learns which visible attributes lead to good match ratings, from the latest snapshot of each career. It is used only if it beats the hand-set weights in `picker.py` on players it hasn't seen. The overlay retrains it after every 14 in-game days. Results are in `data\models\rating.json`. Goalkeepers always use the hand-set weights.
+
+**Pages:** Today (what to do now: Done hides advice for 28 in-game days, Ignore hides it for good, match advice only applies to that match), Next match (click a position to see why), Report, Training, Planner, Squad. Click any player's name for his card. Everything refreshes by itself when you save in FM27.
+
+**Second screen:** the screen icon moves the window to your other screen and opens it out, with Today, the pages and the player card side by side. Any window at least 1,050 wide does the same. Size and place are remembered.
+
+**Between saves:** every 8 seconds the overlay looks at the date in FM27's top bar, and reads it only when it has changed. Once a match has passed it moves on to the next opponent and asks you to save. Results, squads and signings only come from a save. Turn this off in Settings.
+
+**Colours:** green is good, amber is something to watch, red is a problem, blue is a link or something of yours. Anything ordinary stays grey or white.
+
+**App updates:** Settings has “Check for an update”, which looks at the releases of the GitHub repository named in `update.py` (`REPO`). A release must be tagged like `v1.2.0`, with `VERSION` in `update.py` matching. It is checked before it replaces anything, and the old files are kept in `%USERPROFILE%\.fm-assistant\previous`.
+
+**Planner pitch:** the rank is your first choice's quality against the league. Cover counts players who know the position and aren't first choice elsewhere; it is weak when the best of them is more than a point below your first choice.
+
+**Squad page:** “Plays” is the position with the highest familiarity. “Retrain to” is the position in your formation, not yet learned, where his attributes compare best with the league's players; green means he'd stand out more there than where he plays now (`picker.retrain`). Click a player for details.
+
+**Signings:** players you can afford on both fee and wages always come first, and the shortlist adds up what everyone on it would cost. every save import checks the player database for free agents, affordable transfers and loans that would improve your weakest positions compared with your league rivals. `save_export.py` (`market`) decides who is realistic and `market.py` ranks them. Attributes are exact even for unscouted players; potential is never used.
+
+**Shortlist:** under each suggestion in Planner, Compare shows him beside your current starter, Copy name puts his name on the clipboard for FM27's search, Shortlist keeps track of him, and Rule out brings up the next best option. Marks are kept per career.
+
+**Progress:** Training compares visible attributes with your oldest save between 3 weeks and 4 months back. Young players are called out for not improving only after 8 weeks.
+
+**Settings (gear icon):** text size, opacity, your own transfer and wage limits, ages to sign and loans. Saved in `data\settings.json`.
+
+**After an FM27 update:** if the save can't be read, or only partly, the overlay says so. Settings has “Check for an update”, which installs the newest fmsave from PyPI, tests it on your save, and goes back to the old version if it reads less.
+
+**Scorecard:** every save import records the rating expected for each outfield player. After the match, the Scorecard tab compares that with the real ratings. Save before each match, and again afterwards. The rules are at the top of `scorecard.py`: only competitive matches predicted in advance count, and there is no verdict before 10 of them.
+
+Save import uses fmsave in its own Python 3.13, `%USERPROFILE%\.fm-assistant\savenv`. To recreate it: make a Python 3.13 virtual environment there and `pip install -r requirements-save.txt`. FM27 patches can break it until fmsave is updated (see above).
+
+Tests: `%USERPROFILE%\.fm-assistant\venv\Scripts\python -m pytest`. They use real screenshots and a real save, so they are kept out of the public repository.
+
+If the overlay does not appear, errors are in `%USERPROFILE%\.fm-assistant\overlay.log`.

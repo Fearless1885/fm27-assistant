@@ -1,0 +1,10 @@
+__pycache__/
+*.png
+*.webp
+samples/
+test_*.py
+truth.py
+*.db
+*.gz
+*.fm
+settings.json
