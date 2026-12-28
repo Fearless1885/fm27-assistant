@@ -8,9 +8,11 @@ from reader import parse_positions
 from ui import grid, head, muted, para
 
 DONE_FOR = 28  # in-game days before advice marked done may come back
+WAIT = 30  # in-game days before trying again after a refusal. A rough guess: the save doesn't hold the real date
+REFUSED = {"contract": "Rejected your contract", "club": "His club said no"}
 
 
-def advice(changes, opponent, sessions, notes, plan, marks, levels=None):
+def advice(changes, opponent, sessions, notes, plan, marks, retry=()):
     """Everything worth doing, most urgent first. -> [{key, kind, title, why, go, colour}]
     Keys for match advice name the match, so marking one only hides it for that match."""
     out, game = [], (opponent or {}).get("date", "")
@@ -24,10 +26,14 @@ def advice(changes, opponent, sessions, notes, plan, marks, levels=None):
     for t in ((opponent or {}).get("read") or {}).get("tips", [])[:1]:
         add(f"{game}|tip|{t['change']}", "Tactics", t["change"], t["why"], "go:next")
     for s in sessions[:1]:
-        add(f"train|{s['change']}", "Training", s["change"], s["why"], "go:training", ui.FAIR)
+        add(f"train|{s['key']}", "Training", s["change"], s["why"], "go:training", ui.FAIR)
     for n in notes[:1]:
         title, _, why = n.partition(": " if ": " in n else ". ")
         add(f"note|{title}", "Fitness" if "minutes" in n else "Training", title, why, "go:training", ui.FAIR)
+    for uid, m in list(retry)[:2]:
+        slot = next((n["slot"] for n in plan for t in n["signings"] + n["loans"] if t["uid"] == uid), None)
+        add(f"retry|{uid}|{m['until']}", "Signings", f"Try {m['name']} again", f"{REFUSED[m['status']]} on {m['since']}. Your reminder was for {m['until']}.",
+            f"pos:{slot}" if slot else "go:planner")
     weak = next((n for n in plan if n["signings"] or n["loans"]), None)
     if weak:
         ours = [t for t in weak["signings"] + weak["loans"] if marks.get(t["uid"], {}).get("status") == "short"]

@@ -131,7 +131,9 @@ def market(s, everyone, club_uid, team, league_comp, hurt, limits):
                     "players": [facts(p) | {"team": them} for p in everyone if p.team_id == them and p.attributes and p.positions],
                     "results": [{"date": day(f.date), "opponent": f.away_club_short_name if f.home_team_id == them else f.home_club_short_name,
                                  "score": [f.home_goals, f.away_goals] if f.home_team_id == them else [f.away_goals, f.home_goals]} for f in done]}
-    return {"opponent": opponent, "budget": budget, "wage_room": room, "permit_rule": permit, "targets": targets,
+    bids = {b.player_uid: b.status.label.name for b in optional(s, "transfer_offers") if b.buyer_club_uid == club_uid and b.player_uid}
+    bids |= {b.player_uid: b.status.label.name for b in optional(s, "loan_offers") if b.borrower_club_uid == club_uid and b.player_uid}
+    return {"bids": bids, "opponent": opponent, "budget": budget, "wage_room": room, "permit_rule": permit, "targets": targets,
             "rivals": [facts(p) | {"team": p.team_id} for p in everyone if p.team_id in rivals and p.attributes and p.positions]}
 
 

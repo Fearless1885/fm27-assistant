@@ -38,6 +38,10 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Shortlist:** under each suggestion in Planner, Compare shows him beside your current starter, Copy name puts his name on the clipboard for FM27's search, Shortlist keeps track of him, and Rule out brings up the next best option. Marks are kept per career.
 
+**Turned down:** “Rejected contract” and “Club won't sell” set a player aside for about 30 in-game days (`WAIT` in `today.py`), then he is suggested again and Today reminds you. The date is a guess you can move by a week at a time: the save doesn't hold the real one. Suggestions also show when you have a live bid in.
+
+**Training changes** name a date and a session (1 to 3, top to bottom on FM27's Training screen). They avoid match days and the days either side, use a rest slot first, and otherwise only replace sessions the save doesn't name.
+
 **Progress:** Training compares visible attributes with your oldest save between 3 weeks and 4 months back. Young players are called out for not improving only after 8 weeks.
 
 **Settings (gear icon):** text size, opacity, your own transfer and wage limits, ages to sign and loans. Saved in `data\settings.json`.

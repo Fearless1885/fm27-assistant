@@ -5,7 +5,7 @@ import gc
 import os
 import sys
 from ctypes import wintypes
-from datetime import datetime
+from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # otherwise numpy reserves about 600 MB it never uses
@@ -69,6 +69,10 @@ def when(date):
     return datetime.strptime(date, "%d %b %Y")
 
 
+def dated(day):
+    return f"{day.day} {day:%b %Y}"
+
+
 def scan(image=None):
     img, build = (image, None) if image is not None else capture.grab()
     try:
@@ -89,6 +93,7 @@ class Overlay(QWidget):
         self.notes, self.players, self.plan, self.best, self.position = [], [], [], [], None
         self.opponent = self.market_facts = None
         self.focus, self.sessions, self.levels, self.marks, self.moves, self.league = [], [], None, {}, {}, {}
+        self.waits, self.retry, self.bids = {}, {}, {}  # refusals still to wait out, refusals to try again, live bids
         self.changes, self.todo, self.waiting, self.opened, self.card_uid, self.spot = [], [], [], set(), None, None
         self.clock_date = self.strip = self.strip_read = self.new_version = None  # the date FM27 shows, and the pixels it came from
         self.looking, self.wide = False, None
@@ -498,8 +503,12 @@ class Overlay(QWidget):
                 for uid, m in self.marks.items():
                     m["deal"] = {k: on[uid][k] for k in ("fee", "wage")} if uid in on and uid not in own else None
                     m["now"] = "signed" if uid in own else "available" if uid in on else "gone"
+                now = when(self.clock_date or date)
+                self.waits = {u: m for u, m in self.marks.items() if m["status"] in today.REFUSED and when(m["until"]) > now and u not in own}
+                self.retry = {u: m for u, m in self.marks.items() if m["status"] in today.REFUSED and u not in self.waits and u in on}
+                self.bids = {int(u): s for u, s in db.get("bids", {}).items()}
                 self.plan = market.suggest(players, db, shape, loans=2 if s["loans"] else 0, ages=(s["min_age"], s["max_age"]),
-                                           skip={u for u, m in self.marks.items() if m["status"] == "out"})
+                                           skip={u for u, m in self.marks.items() if m["status"] == "out"} | self.waits.keys())
             except ValueError as e:
                 self.say(str(e))
             self.best = [p["name"] for n in self.plan for p in n["depth"] if p["first"]]
@@ -511,7 +520,7 @@ class Overlay(QWidget):
                 lineup = picker.advise([dict(p) for p in players], date, None, ms)["lineup"]
             except ValueError:
                 pass
-            self.focus, self.sessions = coach.focus(players, db, lineup), coach.sessions(ms, detail, date)
+            self.focus, self.sessions = coach.focus(players, db, lineup), coach.sessions(ms, detail, self.clock_date or date)
             them = db.get("opponent")
             if them:
                 self.opponent = {k: them[k] for k in ("name", "date", "home", "results")} | {"read": coach.read_opponent(players, db)}
@@ -576,7 +585,7 @@ class Overlay(QWidget):
             self.refresh_today()
         else:
             self.planner_link(kind, rest)
-        if bar and kind in ("more", "done", "ignore", "short", "out", "forget", "restore"):
+        if bar and kind in ("more", "done", "ignore", "short", "out", "forget", "restore", "contract", "club", "wait", "again"):
             bar.setValue(at)
 
     # today
@@ -590,7 +599,7 @@ class Overlay(QWidget):
         if self.waiting:
             out += [head("Save your game"), para(f"You've played {report.names(f['opponent'] for f in self.waiting)} since your last save. "
                                                  "Save in FM27 and the result comes in by itself. For just the report, leave the match page open in FM27 for about 30 seconds.")]
-        everything = today.advice(self.changes, o, self.sessions, self.notes, self.plan, self.marks)
+        everything = today.advice(self.changes, o, self.sessions, self.notes, self.plan, self.marks, self.retry.items())
         off = today.hidden(self.store.settled(), lambda d: (when(now) - when(d)).days)
         self.todo = [t for t in everything if t["key"] not in off]
         out += [head("What to do now"), today.rows(self.todo[:6]) if self.todo else para("Nothing needs changing. Save after your next match for new advice.")]
@@ -632,6 +641,24 @@ class Overlay(QWidget):
             if name:
                 QApplication.clipboard().setText(name)
                 self.say(f"Copied {name}. Paste it into FM27's search.")
+        elif kind in today.REFUSED:
+            uid, now = int(rest), when(self.clock_date or self.game_date)
+            t = next(t for n in self.plan for t in n["signings"] + n["loans"] if t["uid"] == uid)
+            until = dated(now + timedelta(days=today.WAIT))
+            self.store.mark(uid, kind, {k: t.get(k) for k in ("name", "age", "club", "position")}
+                            | {"since": dated(now), "until": until, "short": self.marks.get(uid, {}).get("status") == "short"})
+            self.reload()
+            self.say(f"{t['name']} set aside until about {until}. The next best option takes his place.")
+        elif kind == "wait":
+            uid, days = map(int, rest.split(","))
+            m = self.marks[uid]
+            self.store.mark(uid, m["status"], {k: v for k, v in m.items() if k not in ("status", "now", "deal")} | {"until": dated(when(m["until"]) + timedelta(days=days))})
+            self.reload()
+        elif kind == "again":
+            m = self.marks[int(rest)]
+            self.store.mark(int(rest), "short" if m.get("short") else None, {k: m.get(k) for k in ("name", "age", "club", "position")})
+            self.reload()
+            self.say(f"{m['name']} can be suggested again.")
         elif kind in ("short", "out", "forget"):
             uid = int(rest)
             t = next((t for n in self.plan for t in n["signings"] + n["loans"] if t["uid"] == uid), None) or self.marks.get(uid, {})
@@ -681,12 +708,17 @@ class Overlay(QWidget):
             if ts:
                 out.append(head(title))
                 out.append(grid([(f"<b>{ui.esc(t['name'])}</b>, {t['age']}" + (f" <span style='color:{ui.ACCENT}'>new</span>" if t["new"] else "")
+                                  + (f" <span style='color:{ui.ACCENT}'>{'bid accepted, agree a contract' if self.bids[t['uid']] == 'CONTRACT' else 'bid submitted'}</span>" if t["uid"] in self.bids else "")
+                                  + (f"<br><span style='color:{ui.FAIR}'>Time to try again: {today.REFUSED[self.retry[t['uid']]['status']].lower()} on {self.retry[t['uid']]['since']}</span>" if t["uid"] in self.retry else "")
                                   + f"<br>{ui.esc(t['why'][0].upper() + t['why'][1:])}<br>{muted(t['position'] + '. ' + (lambda s: s[0].upper() + s[1:])(', '.join(market.terms(t))))}"
                                   + ("" if t["affordable"] else f"<br><span style='color:{ui.FAIR}'>Over your budget</span>")
                                   + (f"<br><span style='color:{ui.FAIR}'>{ui.esc(market.warning(t))}</span>" if market.warning(t) else "")
                                   + "<br>" + "&nbsp;&nbsp;&nbsp;".join((ui.link("Compare", f"compare:{t['uid']}"), ui.link("Copy name", f"copy:{t['uid']}"),
                                       muted("On your shortlist") if self.marks.get(t["uid"], {}).get("status") == "short" else ui.link("Shortlist", f"short:{t['uid']}"),
-                                      ui.link("Rule out", f"out:{t['uid']}", ui.MUTED))), f"{t['rating']:.1f}")
+                                      ui.link("Rule out", f"out:{t['uid']}", ui.MUTED)))
+                                  + "<br>" + muted("Turned down?") + "&nbsp;&nbsp;" + "&nbsp;&nbsp;&nbsp;".join(
+                                      [ui.link("Rejected contract", f"contract:{t['uid']}")] + ([] if t["how"] == "free" else
+                                       [ui.link("Club won't loan" if t["how"] == "loan" else "Club won't sell", f"club:{t['uid']}")])), f"{t['rating']:.1f}")
                                  for t in ts], None, (1,), (None, 45)))
         if not n["signings"] and not n["loans"]:
             out.append(para("No realistic player in the database would improve this position."))
@@ -702,6 +734,12 @@ class Overlay(QWidget):
             out.append(para((f"Signing {'all ' + str(len(deals)) if len(deals) > 1 else 'him'}:", f"£{b['fees']:,} in fees and £{b['wages']:,} a week.")).replace("</p>",
                 f" <span style='color:{ui.FAIR if over else ui.GOOD}'>{'That is ' + ' and '.join(over) if over else 'Within your budget'}.</span></p>")
                 + (note(f"Wages aren't known for {b['unknown']} of them.") if b["unknown"] else ""))
+        if self.waits:
+            out += [head("Waiting to try again"), grid([(f"<b>{ui.esc(m['name'])}</b>, {m['age']}<br>{muted(today.REFUSED[m['status']] + ' on ' + m['since'])}",
+                                                         f"<span>About {m['until']}<br>" + "&nbsp;&nbsp;&nbsp;".join((link("Week earlier", f"wait:{u},-7"), link("Week later", f"wait:{u},7"),
+                                                                                                               link("Try now", f"again:{u}"))) + "</span>")
+                                                        for u, m in sorted(self.waits.items(), key=lambda t: when(t[1]["until"]))], None, (1,), (None, 230)),
+                    note(f"Dates are a {today.WAIT}-day guess, as the save doesn't say when you can ask again. If FM27 gives you a date, move it to match.")]
         gone = sum(m["status"] == "out" for m in self.marks.values())
         if gone:
             out.append("<p>" + muted(f"{gone} player{'s' if gone > 1 else ''} ruled out.") + " " + ui.link("Bring them back", "restore:") + "</p>")

@@ -2,7 +2,7 @@
 
 Opponents are judged on their likely best players' attributes against the league average. Their tactic isn't in the save.
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 from statistics import mean, pstdev
 
 import picker
@@ -98,7 +98,7 @@ FOCUS = {"Quickness": (("acceleration", "pace"), 24), "Agility and balance": (("
          "Crossing": (("crossing",), 31), "Aerial": (("heading", "jumping_reach"), 28)}
 
 BACKS = {"DC", "DR", "DL", "WBR", "WBL", "DM"}
-UNFIT = {"Attacking movement": BACKS, "Shooting": BACKS, "Defensive positioning": {"STC", "AMC", "AMR", "AML"}}  # work that makes no sense in a position
+UNFIT = {"Crossing": {"DC", "DM", "MC", "STC"}, "Attacking movement": BACKS, "Shooting": BACKS, "Defensive positioning": {"STC", "AMC", "AMR", "AML"}}  # work that makes no sense in a position
 
 
 def focus(players, m, lineup=(), limit=6):
@@ -131,10 +131,36 @@ def focus(players, m, lineup=(), limit=6):
     return sorted(out, key=lambda f: (-f["starter"], -f["worth"]))[:limit]
 
 
+def _place(session, days, games, taken):
+    """The best day and slot for an extra session. days: coming days, in order. games: match dates. taken: days already given one.
+    Never on a match day, the day after one or the day before one. -> (day, slot index, what it replaces) or None"""
+    hard, options = session.startswith("Pressing"), []
+    for n, d in enumerate(days):
+        on = datetime.strptime(d["date"], "%d %b %Y")
+        ahead = min(((g - on).days for g in games if g >= on), default=9)
+        if ahead < 2 or on - timedelta(days=1) in games or d["date"] in taken or session in d["sessions"] or hard and any("Pressing" in s for s in d["sessions"]):
+            continue
+        for i, s in enumerate(d["sessions"][:3]):
+            if s not in ("Rest", "Other"):
+                continue  # never at the expense of a session we know is useful
+            # A rest slot costs nothing you had planned. Hard work close to a match costs more, whatever it replaces.
+            options.append(((n >= 7, (s == "Other") + (3 if hard and ahead < 3 else 0) + (1 if s == "Other" and ahead < 3 else 0), -ahead if hard else 0, n, -i), d, i, s))
+    return min(options, key=lambda o: o[0])[1:] if options else None
+
+
+def _where(day, i):
+    on = datetime.strptime(day["date"], "%d %b %Y")
+    return f"{on:%a} {on.day} {on:%b}, Session {i + 1}"
+
+
 def sessions(matches, detail, game_date):
-    """Changes to the team's coming training weeks, from what recent matches showed. -> [{'change', 'why'}]"""
+    """Changes to the team's coming training weeks, from what recent matches showed. -> [{'key', 'change', 'why'}]
+    Each names a date and a session, numbered top to bottom as on FM27's Training screen."""
     ms, when = matches[:6], lambda s: datetime.strptime(s, "%d %b %Y")
-    days = [d for w in detail.get("training", []) for d in w["days"] if not game_date or when(d["date"]) >= when(game_date)][:7]
+    coming = [d for w in detail.get("training", []) for d in w["days"] if not game_date or when(d["date"]) >= when(game_date)][:14]
+    days = coming[:7]
+    games = {when(d["date"]) for d in coming if "Match" in d["sessions"]} | {when(f["date"]) for f in detail.get("fixtures", [])}
+    later, taken = [d for d in coming if d["date"] != game_date], set()  # today's sessions may already be under way
     planned = [s for d in days for s in d["sessions"]]
     if not planned:
         return []
@@ -149,7 +175,15 @@ def sessions(matches, detail, game_date):
     def add(session, why, enough=2):
         have = planned.count(session)
         if have < enough:
-            out.append({"change": f"Add {'another' if have else 'a'} “{session}” session", "why": why + f" You have {have or 'none'} planned in the next 7 days."})
+            change, spot = f"Add {'another' if have else 'a'} “{session}” session", _place(session, later, games, taken)
+            if spot:
+                day, i, was = spot
+                taken.add(day["date"])
+                how = " It takes the place of Rest." if was == "Rest" else " It replaces a session the save doesn't name, so check it isn't one you need."
+            else:
+                how = " There's no good day for it in your next two weeks, so leave it if the matches keep coming."
+            out.append({"key": change, "change": change + (f": {_where(day, i)}" if spot else ""),
+                        "why": why + f" You have {have or 'none'} planned in the next 7 days." + how})
 
     xg, passes, oppda, shots = avg("xg"), avg("passes"), avg("oppda"), avg("shots")
     if xg is not None and xg < 1.1:
@@ -161,7 +195,10 @@ def sessions(matches, detail, game_date):
     press = planned.count("Pressing intensity") + planned.count("Pressing trap")
     if press >= 3 and not any("Pressing" in o["change"] for o in out):
         instead = "Chance creation" if xg is not None and xg < 1.5 else "Recovery"
-        out.append({"change": f"Swap one pressing session for “{instead}”", "why": f"{press} pressing sessions in 7 days is hard on legs"
+        # Take out the one closest to a match.
+        ahead = lambda d: min(((g - when(d["date"])).days for g in games if g >= when(d["date"])), default=9)
+        day, i = min(((d, i) for d in days for i, s in enumerate(d["sessions"]) if s.startswith("Pressing")), key=lambda t: (t[0]["date"] == game_date, ahead(t[0]), -t[1]))
+        out.append({"key": f"Swap one pressing session for “{instead}”", "change": f"Swap “{day['sessions'][i]}” for “{instead}”: {_where(day, i)}", "why": f"{press} pressing sessions in 7 days is hard on legs"
                     + (f", and you're creating {xg:.1f} xG a game." if instead == "Chance creation" else ".")})
     return out
 
