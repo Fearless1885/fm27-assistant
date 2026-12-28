@@ -413,9 +413,9 @@ def game_date(words):
     return None
 
 
-def clock(img):
-    """The strip of FM27's top bar that holds its date."""
-    H, W = img.shape[:2]
+def clock(img, part=1.0):
+    """The strip of FM27's top bar that holds its date. part: how much of the window's height the picture covers"""
+    H, W = img.shape[0] / part, img.shape[1]
     return img[:int(H * .045), int(W * .6):int(W * .95)].copy()  # a copy, so the rest of the picture can be forgotten
 
 
@@ -427,9 +427,9 @@ def _square(strip):
     return square
 
 
-def banner(img):
+def banner(img, part=1.0):
     """The top middle of the screen, where the match page shows its big score."""
-    H, W = img.shape[:2]
+    H, W = img.shape[0] / part, img.shape[1]
     return img[:int(H * .22), int(W * .3):int(W * .7)].copy()
 
 

@@ -35,6 +35,7 @@ from ui import grid, head, items, lead, link, muted, note, para
 
 SCAN, HIDE = 1, 2
 TEXT = reader.Helper()
+cv2.setNumThreads(1)  # only small jobs here, not worth waking every core for
 CALM, ALERT = 8000, 3000  # how often to look at FM27, in ms: normally, and while a match report is due
 WIDTHS = {7: (0, 42, 62, 58, 82, 56, 62), 5: (0, 125, 62, 72, 62)}  # squad columns, from a save and from a scan. 0: whatever room is left
 REST = 20  # seconds to leave the game alone after a big score that wasn't the finished match
@@ -379,14 +380,15 @@ class Overlay(QWidget):
     def look(self):
         if self.looking or not self.options_set["clock"] or not self.players:
             return
-        self.looking = True
+        self.looking, due = True, bool(self.due)
 
         def grab():
             try:
-                img = capture.grab()[0]
+                part = .22 if due else .045
+                img = capture.grab(part)[0]
             except capture.CaptureError:  # FM27 is closed or minimised
                 return None, None
-            return reader.clock(img), reader.banner(img)
+            return reader.clock(img, part), reader.banner(img, part) if due else None
         self.start(grab, self.looked, self.look_failed)
 
     def look_failed(self, _msg):
