@@ -7,6 +7,8 @@ from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QPushButton, QSlider, QSpinBox,
                                QVBoxLayout)
 
+from ui import THEMES
+
 DEFAULTS = {"theme": "dark", "text": 1.0, "opacity": 1.0, "budget": None, "wage_room": None, "min_age": 17, "max_age": 36, "loans": True, "on_top": True,
             "clock": True, "place": None,
             "columns": {}, "columns_locked": False}
@@ -16,7 +18,7 @@ SIZES = {"Small": .9, "Normal": 1.0, "Large": 1.12, "Extra large": 1.25}
 def _valid(k, v):
     number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
     if k == "theme":
-        return v in ("dark", "light")
+        return isinstance(v, str) and v in THEMES
     if k == "columns":
         return isinstance(v, dict) and all(isinstance(w, list) and len(w) == int(n) and all(type(x) is int and 0 <= x <= 2000 for x in w)
                                            for n, w in v.items() if n.isdigit()) and all(n.isdigit() for n in v)
@@ -58,7 +60,7 @@ class Money(QSpinBox):
 
 
 class Window(QDialog):
-    saved, update_reader, update_app = Signal(dict), Signal(), Signal()
+    saved, update_reader, update_app, preview = Signal(dict), Signal(), Signal(), Signal(str)
 
     def __init__(self, parent, values, version, reader_version):
         super().__init__(parent, Qt.Dialog | Qt.WindowStaysOnTopHint)
@@ -68,8 +70,9 @@ class Window(QDialog):
         form.setHorizontalSpacing(18)
         form.setVerticalSpacing(10)
         self.theme = QComboBox()
-        self.theme.addItems(["Dark", "Light"])
+        self.theme.addItems([t.capitalize() for t in THEMES])
         self.theme.setCurrentText(values["theme"].capitalize())
+        self.theme.currentTextChanged.connect(lambda t: self.preview.emit(t.lower()))
         self.text = QComboBox()
         self.text.addItems(SIZES)
         self.text.setCurrentText(min(SIZES, key=lambda s: abs(SIZES[s] - values["text"])))

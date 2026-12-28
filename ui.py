@@ -3,16 +3,19 @@ import html
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QPixmap, QTextTable
-from PySide6.QtWidgets import QSizePolicy, QTableWidgetItem, QTextBrowser, QWidget
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QPixmap, QTextCharFormat, QTextCursor, QTextFormat, QTextTable
+from PySide6.QtWidgets import QSizePolicy, QStyledItemDelegate, QTableWidgetItem, QToolTip, QTextBrowser, QWidget
 
 THEMES = {  # blue only for things you can click or that are yours; good, watch and problem colours; anything ordinary stays grey
     "dark": dict(BACK="#0d1014", BAR="#151a20", PANEL="#191f27", RAISED="#232b35", LINE="#2b3440", TEXT="#eff2f6", MUTED="#9aa6b5", ACCENT="#7db5f2",
-                 SOFT="#1c2f45", ON_ACCENT="#0b1a2b", GOOD="#5cc795", FAIR="#e3bb58", POOR="#e8806f", OFF="#667080", MARKED="#35506a", ROW_ON="#22364d",
+                 SOFT="#1c2f45", ON_ACCENT="#0b1a2b", GOOD="#5cc795", ON_GOOD="#07170f", FAIR="#e3bb58", POOR="#e8806f", OFF="#667080", MARKED="#35506a", ROW_ON="#22364d",
                  GRASS="#14211c", STRIPE="#182720", CHALK="#2c4037"),
+    "midnight": dict(BACK="#100d18", BAR="#181424", PANEL="#1d182b", RAISED="#282239", LINE="#352d4a", TEXT="#f2eff9", MUTED="#a79fbd", ACCENT="#b79cf7",
+                     SOFT="#33275a", ON_ACCENT="#1a1030", GOOD="#5fcb9b", ON_GOOD="#07170f", FAIR="#e6bd5d", POOR="#f0857a", OFF="#6f6785", MARKED="#4c3c7d",
+                     ROW_ON="#33275a", GRASS="#17201f", STRIPE="#1b2725", CHALK="#324540"),
     "light": dict(BACK="#eaeef2", BAR="#ffffff", PANEL="#ffffff", RAISED="#f3f6f9", LINE="#d5dce4", TEXT="#17202b", MUTED="#556173", ACCENT="#175ca8",
-                  SOFT="#d2e3f6", ON_ACCENT="#ffffff", GOOD="#14704a", FAIR="#805800", POOR="#b03a2a", OFF="#98a2b0", MARKED="#bcd5ef", ROW_ON="#d8e7f7",
+                  SOFT="#d2e3f6", ON_ACCENT="#ffffff", GOOD="#14704a", ON_GOOD="#ffffff", FAIR="#805800", POOR="#b03a2a", OFF="#98a2b0", MARKED="#bcd5ef", ROW_ON="#d8e7f7",
                   GRASS="#d5e8dc", STRIPE="#cbe2d4", CHALK="#f4faf6")}
 
 
@@ -56,6 +59,7 @@ def style():
 QPushButton {{ background: {RAISED}; border: 1px solid {LINE}; border-radius: 6px; padding: 5px 12px; }}
 QPushButton:hover {{ background: {LINE}; }} QPushButton:pressed {{ background: {BACK}; }} QPushButton:disabled {{ color: {OFF}; }}
 QPushButton:checked {{ background: {SOFT}; border-color: {SOFT}; color: {ACCENT}; }}
+#filter {{ padding: 5px 9px; }}
 #main {{ background: {ACCENT}; border-color: {ACCENT}; color: {ON_ACCENT}; }} #main:hover {{ background: {TEXT}; border-color: {TEXT}; color: {BACK}; }}
 #icon {{ font: 9pt 'Segoe Fluent Icons', 'Segoe MDL2 Assets'; background: transparent; border: 0; padding: 8px 9px; color: {MUTED}; }}
 #icon:hover {{ background: {RAISED}; color: {TEXT}; }}
@@ -75,7 +79,8 @@ QHeaderView::down-arrow {{ image: url({down}); width: 9px; height: 9px; subcontr
 #settings {{ background: {BACK}; }}
 #card {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 10px; padding: 8px; }}
 #against {{ font: 13pt {HEAD}; padding: 6px 2px 4px 2px; }}
-QComboBox, QSpinBox {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 6px; padding: 5px 8px; min-width: 60px; }}
+QComboBox, QSpinBox, QLineEdit {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 6px; padding: 5px 8px; min-width: 60px; }}
+QLineEdit:focus {{ border-color: {ACCENT}; }}
 QComboBox:hover, QSpinBox:hover {{ border-color: {MUTED}; }}
 QComboBox::drop-down {{ border: 0; width: 22px; }} QComboBox::down-arrow {{ image: url({down}); width: 11px; height: 11px; }}
 QSpinBox::up-button, QSpinBox::down-button {{ border: 0; background: transparent; width: 20px; }}
@@ -107,7 +112,39 @@ esc = html.escape
 
 
 class Page(QTextBrowser):
-    """Draws a rounded panel behind each section, which rich text can't do by itself."""
+    """Draws the rounded shapes rich text can't: a panel behind each section and a badge behind each rating."""
+
+    def setHtml(self, text):
+        """Remember where the coloured backgrounds are, then clear them: Qt would draw them square."""
+        super().setHtml(text)
+        self.pills, doc = [], self.document()
+        b = doc.begin()
+        while b.isValid():
+            it = b.begin()
+            while not it.atEnd():
+                f = it.fragment()
+                if f.charFormat().hasProperty(QTextFormat.BackgroundBrush):
+                    self.pills.append((f.position(), f.length(), f.charFormat().background().color()))
+                it += 1
+            b = b.next()
+        clear = QTextCharFormat()
+        clear.setBackground(Qt.NoBrush)
+        for at, n, _ in self.pills:
+            c = QTextCursor(doc)
+            c.setPosition(at)
+            c.setPosition(at + n, QTextCursor.KeepAnchor)
+            c.mergeCharFormat(clear)
+
+    def _pill(self, at, n):
+        """Where a badge's text is on the page."""
+        doc = self.document()
+        b = doc.findBlock(at)
+        line = b.layout().lineForTextPosition(at - b.position())
+        if not line.isValid():
+            return QRectF()
+        x = [v[0] if isinstance(v, tuple) else v for v in (line.cursorToX(at - b.position()), line.cursorToX(at - b.position() + n))]
+        o = doc.documentLayout().blockBoundingRect(b).topLeft()
+        return QRectF(o.x() + x[0], o.y() + line.y(), x[1] - x[0], line.ascent() + line.descent())
 
     def paintEvent(self, e):
         q, doc = QPainter(self.viewport()), self.document()
@@ -120,6 +157,12 @@ class Page(QTextBrowser):
                 box = doc.documentLayout().frameBoundingRect(f).translated(-ROOM, dy - ROOM)  # Qt measures from inside the padding
                 if box.bottom() >= e.rect().top() and box.top() <= e.rect().bottom():
                     q.drawRoundedRect(box.adjusted(.5, 5.5, -.5, -5.5), 9, 9)
+        q.setPen(Qt.NoPen)
+        for at, n, colour in getattr(self, "pills", ()):
+            r = self._pill(at, n).translated(0, dy)
+            if r.bottom() >= e.rect().top() and r.top() <= e.rect().bottom():
+                q.setBrush(colour)
+                q.drawRoundedRect(r.adjusted(0, -1, 0, 1), 5, 5)
         q.end()
         super().paintEvent(e)
 
@@ -152,26 +195,60 @@ def head(text, note=""):
             + (f"&nbsp;&nbsp;{muted(note)}" if note else "") + "</p>")
 
 
-def chip(text, colour):
-    """A bold coloured letter or number."""
-    return f"<span style='color:{colour}'><b>{esc(str(text))}</b></span>"
+def blend(a, b, k):
+    """k parts of colour a over b."""
+    return "#" + "".join(f"{round(int(a[i:i + 2], 16) * k + int(b[i:i + 2], 16) * (1 - k)):02x}" for i in (1, 3, 5))
+
+
+def paint(kind):
+    """(ink, background) of a badge. One scale for every rating: great is solid green, good is tinted, ordinary stays grey."""
+    return {"great": (ON_GOOD, GOOD), "good": (GOOD, blend(GOOD, PANEL, .15)), "plain": (TEXT, blend(MUTED, PANEL, .18)),
+            "watch": (FAIR, blend(FAIR, PANEL, .13)), "poor": (POOR, blend(POOR, PANEL, .13))}[kind]
+
+
+def grade(v, great, good, watch, poor):
+    return "great" if v >= great else "good" if v >= good else "poor" if v <= poor else "watch" if v <= watch else "plain"
+
+
+def match_grade(v):
+    return grade(v, 8.0, 7.3, 6.4, 6.0)
+
+
+def level_grade(v, level):
+    """A player's rating against the league's average for the position."""
+    return "plain" if level is None else grade(v - level, 1, .3, -.3, -1)
+
+
+def attribute_grade(v, level):
+    return grade(v - level, 3, 1, -1, -3)
+
+
+def pill(text, kind, target=None):
+    ink, back = paint(kind)
+    inner = f"<span style='color:{ink}; background-color:{back}'><b>&nbsp;{esc(str(text))}&nbsp;</b></span>"
+    return f"<a href='{target}' style='text-decoration:none'>{inner}</a>" if target else inner
 
 
 def rated(v):
-    """A match rating, coloured when it is notably good or bad."""
-    return chip(f"{v:.1f}", GOOD) if v >= 7.3 else chip(f"{v:.1f}", POOR) if v <= 6.4 else f"<b>{v:.1f}</b>"
+    """A match rating."""
+    return pill(f"{v:.1f}", match_grade(v))
 
 
 def outcome(score):
-    return ("W", GOOD) if score[0] > score[1] else ("L", POOR) if score[0] < score[1] else ("D", MUTED)
+    return ("W", "good") if score[0] > score[1] else ("L", "poor") if score[0] < score[1] else ("D", "plain")
+
+
+def form(matches):
+    """Results as badges that open their reports, latest first. matches: the latest ones, in the store's order"""
+    return [pill(*outcome(m["score"]), f"match:{i}") for i, m in enumerate(matches)]
 
 
 def scoreline(us, them, score, detail, recent):
-    """The result at the top of the report. recent: the last few scores, newest first."""
+    """The result at the top of the report. recent: badges for the last few results, newest first."""
     return (f"<table width='100%' cellspacing='0' cellpadding='{ROOM}' style='margin:5px 0 5px 0'><tr>"
             f"<td><span style=\"font: 13pt {HEAD}\">{esc(us)}<br>{esc(them)}</span></td>"
-            f"<td align='center' width='50'><span style=\"font: 13pt {HEAD}; color:{TEXT if score[0] == score[1] else outcome(score)[1]}\">{score[0]}<br>{score[1]}</span></td>"
-            f"<td align='right'><p style='margin:0 0 5px 0'>{muted(detail)}</p>" + "&nbsp;&nbsp;".join(chip(*outcome(s)) for s in recent[::-1]) + "</td></tr></table>")
+            f"<td align='center' width='50'><span style=\"font: 13pt {HEAD}; color:{GOOD if score[0] > score[1] else POOR if score[0] < score[1] else TEXT}\">{score[0]}<br>{score[1]}</span></td>"
+            f"<td align='right'><p style='margin:0 0 5px 0'>{muted(detail)}</p>" + "&nbsp;".join(recent[::-1]) + "</td></tr></table>")
 
 
 def para(*parts):
@@ -190,7 +267,7 @@ def items(rows, numbered=False):
 def grid(rows, header=None, right=(), widths=None):
     """A ruled table. Cells are plain text unless they are already HTML (start with '<')."""
     cell = lambda c, i, extra="": (f"<td {'align=right' if i in right else ''} {f'width={round(widths[i] * SCALE)}' if widths and widths[i] else ''} "
-                                   f"style='border-bottom:1px solid {LINE}; padding:6px 4px; {extra}'>"
+                                   f"style='border-bottom:1px solid {LINE}; padding:6px 4px; vertical-align:middle; {extra}'>"
                                    + (c if str(c).startswith("<") else esc(str(c))) + "</td>")
     out = "<table width='100%' cellspacing='0' style='border-collapse:collapse; margin-bottom:4px'>"
     if header:
@@ -252,20 +329,52 @@ class Cell(QTableWidgetItem):
         return a < b
 
 
+GRADE = Qt.UserRole + 1
+
+
+class Badges(QStyledItemDelegate):
+    """Draws a table's ratings as the same badges the pages use."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        if index.data(GRADE):
+            option.text = ""
+
+    def paint(self, q, option, index):
+        super().paint(q, option, index)
+        kind, text = index.data(GRADE), str(index.data())
+        if not kind or not text:
+            return
+        ink, back = paint(kind)
+        q.save()
+        q.setRenderHint(QPainter.Antialiasing)
+        f = QFont(option.font)
+        f.setBold(True)
+        q.setFont(f)
+        w, h = q.fontMetrics().horizontalAdvance(text) + 14, q.fontMetrics().height() + 3
+        box = QRectF(option.rect.x() + 6, option.rect.center().y() - h / 2 + .5, w, h)
+        q.setPen(Qt.NoPen)
+        q.setBrush(QColor(back))
+        q.drawRoundedRect(box, 5, 5)
+        q.setPen(QColor(ink))
+        q.drawText(box, Qt.AlignCenter, text)
+        q.restore()
+
+
 class Pitch(QWidget):
     """The formation, one box per position. Click a box to see more about it."""
     chosen = Signal(str)
 
     def __init__(self):
         super().__init__()
-        self.spots, self.selected = [], None
+        self.spots, self.selected, self.over = [], None, None
+        self.setMouseTracking(True)
         self.setFixedHeight(330)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setCursor(Qt.PointingHandCursor)
 
     def show_plan(self, plan, selected):
         """Each position's rank in the league and its cover. plan: [{slot, code, count, rank, of}]"""
-        self._place([(n["code"], [n | {"key": n["slot"], "title": n["slot"], "edge": standing(n["rank"], n["of"]),
+        self._place([(n["code"], [n | {"key": n["slot"], "title": n["slot"], "tip": f"{n['slot']}: {n.get('starter_name') or 'nobody'}. Click for depth and signings", "edge": standing(n["rank"], n["of"]),
                                        "lines": [(f"{nth(n['rank'])} of {n['of']}", MUTED), cover(n)]}] * n["count"]) for n in plan], selected)
 
     def show_team(self, team, selected):
@@ -276,7 +385,7 @@ class Pitch(QWidget):
         self._place(list(groups.items()), selected)
 
     def _place(self, groups, selected):
-        self.spots, self.selected = [], selected
+        self.spots, self.selected, self.over = [], selected, None
         rows = sorted({ROW[c] for c, _ in groups})
         self.setFixedHeight(max(330, round(55 * (len(rows) - 1) / .83)))  # room for formations with many lines
         for code, boxes in groups:
@@ -307,9 +416,9 @@ class Pitch(QWidget):
             q.drawRect(QRectF(w * .39, small, w * .22, 18))
         for x, y, n in self.spots:
             r = self._box(x, y)
-            on = n["key"] == self.selected
-            q.setPen(QPen(QColor(ACCENT if on else LINE), 1.6 if on else 1))
-            q.setBrush(QColor(SOFT if on else PANEL))
+            on, over = n["key"] == self.selected, n is self.over
+            q.setPen(QPen(QColor(ACCENT if on or over else LINE), 1.6 if on else 1))
+            q.setBrush(QColor(SOFT if on else RAISED if over else PANEL))
             q.drawRoundedRect(r, 7, 7)
             q.setPen(Qt.NoPen)
             q.setBrush(QColor(n["edge"]))
@@ -319,11 +428,40 @@ class Pitch(QWidget):
             q.drawText(r.adjusted(6, 3, -2, -32), Qt.AlignCenter, q.fontMetrics().elidedText(n["title"], Qt.ElideRight, int(r.width()) - 8))
             q.setFont(QFont("Segoe UI Variable Text", round(8 * min(SCALE, 1.1))))
             for (text, colour), (top, bottom) in zip(n["lines"], ((19, -17), (34, -3))):
+                box = r.adjusted(4, top, 0, bottom)
+                if not colour.startswith("#"):  # a grade: draw it as a badge
+                    colour, back = paint(colour)
+                    w_ = q.fontMetrics().horizontalAdvance(text) + 10
+                    q.setPen(Qt.NoPen)
+                    q.setBrush(QColor(back))
+                    q.drawRoundedRect(QRectF(box.center().x() - w_ / 2, box.y() + 1, w_, box.height() - 1), 4, 4)
                 q.setPen(QColor(colour))
-                q.drawText(r.adjusted(4, top, 0, bottom), Qt.AlignCenter, text)
+                q.drawText(box, Qt.AlignCenter, text)
+
+    def _at(self, point):
+        return next((n for x, y, n in self.spots[::-1] if self._box(x, y).contains(QPointF(point))), None)
+
+    def mouseMoveEvent(self, e):
+        n = self._at(e.position())
+        if n is not self.over:
+            self.over = n
+            self.setCursor(Qt.PointingHandCursor if n else Qt.ArrowCursor)
+            self.update()
+        e.accept() if n else e.ignore()
+
+    def leaveEvent(self, _):
+        self.over = None
+        self.update()
+
+    def event(self, e):
+        if e.type() == QEvent.ToolTip:
+            n = self._at(e.pos())
+            QToolTip.showText(e.globalPos(), n.get("tip", "") if n else "", self)
+            return True
+        return super().event(e)
 
     def mousePressEvent(self, e):
-        hit = next((n["key"] for x, y, n in self.spots if self._box(x, y).contains(e.position())), None)
-        if hit:
-            self.chosen.emit(hit)
+        n = self._at(e.position())
+        if n:
+            self.chosen.emit(n["key"])
         e.accept()  # don't start dragging the window

@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QApplication, QBoxLayout, QHBoxLayout, QHeaderView, QLabel, QPushButton, QSizeGrip,
+from PySide6.QtWidgets import (QApplication, QBoxLayout, QButtonGroup, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QSizeGrip,
                                QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 import analysis
@@ -38,6 +38,7 @@ TEXT = reader.Helper()
 cv2.setNumThreads(1)  # only small jobs here, not worth waking every core for
 CALM, ALERT = 8000, 3000  # how often to look at FM27, in ms: normally, and while a match report is due
 WIDTHS = {7: (0, 42, 62, 58, 82, 56, 62), 5: (0, 125, 62, 72, 62)}  # squad columns, from a save and from a scan. 0: whatever room is left
+GROUPS = {"All": None, "GK": {"GK"}, "Def": {"DR", "DC", "DL", "WBR", "WBL"}, "Mid": {"DM", "MR", "MC", "ML"}, "Att": {"AMR", "AMC", "AML", "STC"}}
 REST = 20  # seconds to leave the game alone after a big score that wasn't the finished match
 
 
@@ -107,6 +108,7 @@ class Overlay(QWidget):
         self.looking, self.wide = False, None
         self.due, self.banner, self.banner_read, self.tries = None, None, None, {}  # a match we have no report for yet
         self.rest_until, self.build_before = 0, None
+        self.match_at, self.tried = 0, {}  # which match the report shows, and players tried in the suggested team
         self.arrived.connect(self.results_in)
         self.unload = QTimer(self, interval=120_000, singleShot=True, timeout=self.free_reader)
 
@@ -185,6 +187,20 @@ class Overlay(QWidget):
         line.addWidget(self.reset_btn)
         line.addWidget(self.lock_btn)
         tools.setLayout(line)
+        self.search = QLineEdit(placeholderText="Find a player", clearButtonEnabled=True)
+        self.search.textChanged.connect(self.filter_squad)
+        filters, line = QWidget(), QHBoxLayout()
+        line.setContentsMargins(2, 0, 0, 0)
+        line.addWidget(self.search, 1)
+        self.groups = QButtonGroup(self)
+        for label in GROUPS:
+            b = QPushButton(label, objectName="filter", checkable=True, checked=label == "All")
+            self.groups.addButton(b)
+            line.addWidget(b)
+        self.groups.buttonClicked.connect(self.filter_squad)
+        filters.setLayout(line)
+        self.table.setItemDelegate(ui.Badges(self.table))
+        self.table.horizontalHeader().sortIndicatorChanged.connect(self.filter_squad)
         self.filling = False
         self.table.horizontalHeader().setMinimumSectionSize(34)
         self.table.horizontalHeader().sectionResized.connect(self.column_dragged)
@@ -198,7 +214,7 @@ class Overlay(QWidget):
         line.addWidget(self.plan_btn)
         fresh.setLayout(line)
         self.pages = {"next": stack(self.against, self.team, self.xi), "report": self.results, "training": self.training,
-                      "planner": stack(fresh, self.pitch, self.options), "squad": stack(tools, self.table)}
+                      "planner": stack(fresh, self.pitch, self.options), "squad": stack(filters, tools, self.table)}
         for key, name in (("next", "Next match"), ("report", "Report"), ("training", "Training"), ("planner", "Planner"), ("squad", "Squad")):
             self.tabs.addTab(self.pages[key], name)
         self.body = QBoxLayout(QBoxLayout.TopToBottom)
@@ -298,9 +314,20 @@ class Overlay(QWidget):
         self.settings = settings.Window(self, self.options_set, update.VERSION, saves.reader_version())
         self.settings.setStyleSheet(ui.scaled(ui.style()))
         self.settings.saved.connect(self.settings_saved)
+        self.settings.preview.connect(self.preview_theme)
+        self.settings.rejected.connect(lambda: self.preview_theme(self.options_set["theme"]))
         self.settings.update_reader.connect(self.update_reader)
         self.settings.update_app.connect(self.update_app)
         self.settings.open()
+
+    def preview_theme(self, name):
+        """Show a skin straight away. Only saving the settings keeps it."""
+        if ui.THEMES[name]["BACK"] == ui.BACK:
+            return
+        ui.set_theme(name)
+        for w in (self, self.settings):
+            w.setStyleSheet(ui.scaled(ui.style()))
+        self.reload()
 
     def settings_saved(self, new):
         old, new = self.options_set, self.options_set | new
@@ -525,6 +552,8 @@ class Overlay(QWidget):
         now = self.store.matches()[:1]
         played = bool(now) and (not last or now[0]["date"] != last[0]["date"])
         if played:
+            self.match_at = 0
+            self.refresh_matches()
             self.go("report")
         return played
 
@@ -646,6 +675,14 @@ class Overlay(QWidget):
             self.show_position(rest)
         elif kind == "player":
             self.show_card(int(rest))
+        elif kind == "match":
+            self.match_at = int(rest)
+            self.refresh_matches()
+            self.go("report")
+            self.results.verticalScrollBar().setValue(0)
+            return
+        elif kind == "try":
+            self.try_player(rest)
         elif kind == "close":
             self.show_card(None)
         elif kind == "more":
@@ -685,7 +722,7 @@ class Overlay(QWidget):
         ms, facts = self.store.matches(), []
         if ms:
             facts += [("Last result", link(f"{ms[0]['opponent']} {ms[0]['score'][0]}–{ms[0]['score'][1]}", "go:report", ui.TEXT)),
-                      ("Form", "<span>" + "&nbsp;&nbsp;".join(ui.chip(*ui.outcome(m["score"])) for m in ms[:6]) + "&nbsp;&nbsp;" + muted("newest first") + "</span>")]
+                      ("Form", "<span>" + "&nbsp;".join(ui.form(ms[:6])) + "&nbsp;&nbsp;" + muted("newest first") + "</span>")]
         if self.plan:
             for label, n in (("Weakest position", self.plan[0]), ("Strongest position", self.plan[-1])):
                 facts.append((label, "<span>" + link(n["slot"], f"pos:{n['slot']}", ui.TEXT) + "&nbsp;&nbsp;" + muted(f"{ui.nth(n['rank'])} of {n['of']}") + "</span>"))
@@ -757,7 +794,7 @@ class Overlay(QWidget):
         rows = [(name, mark(a, b), mark(b, a), "" if avg is None else f"{avg:.0f}") for name, a, b, avg in market.compare(t, ours, n["code"], db["rivals"])]
         q = [market.quality(p, n["code"]) for p in (t, ours)]
         self.options.setHtml(ui.build([head(f"{t['name']} or {ours['name']}", n["slot"]),
-            grid([("Rating here", f"<b>{q[0]:.1f}</b>", f"<b>{q[1]:.1f}</b>", f"{self.levels[n['code']]:.1f}" if self.levels and n["code"] in self.levels else ""),
+            grid([("Rating here", *(ui.pill(f"{v:.1f}", ui.level_grade(v, (self.levels or {}).get(n["code"]))) for v in q), f"{self.levels[n['code']]:.1f}" if self.levels and n["code"] in self.levels else ""),
                   ("Age", t["age"], ours["age"], ""), ("Wage a week", f"£{t['wage']:,}" if t["wage"] else "?", f"£{int(ours['wage']):,}" if ours["wage"] else "?", ""), *rows],
                  ("", t["name"], ours["name"], "League"), (1, 2, 3), (None, 95, 95, 55)),
             note("The attributes that matter most for match ratings in this position, most important first."),
@@ -776,7 +813,7 @@ class Overlay(QWidget):
                para({"none": "No cover: nobody else who knows this position is free to step in.",
                      "weak": "Weak cover: the best alternative is more than a point below your first choice.",
                      "good": f"{n['spare']} player{'s' if n['spare'] != 1 else ''} can step in, the best of them within a point of your first choice or better."}[n["state"]]),
-               grid([(self.who(p["name"]) if p["first"] else "<span>" + link(p["name"], f"player:{self.uids.get(p['name'], 0)}", ui.TEXT) + "</span> " + (muted(f"first choice at {p['elsewhere']}") if p["elsewhere"] else ""), p["age"], f"{p['rating']:.1f}", "On loan" if p["on_loan"] else p["expires"][3:],
+               grid([(self.who(p["name"]) if p["first"] else "<span>" + link(p["name"], f"player:{self.uids.get(p['name'], 0)}", ui.TEXT) + "</span> " + (muted(f"first choice at {p['elsewhere']}") if p["elsewhere"] else ""), p["age"], ui.pill(f"{p['rating']:.1f}", ui.level_grade(p["rating"], (self.levels or {}).get(n["code"]))), "On loan" if p["on_loan"] else p["expires"][3:],
                       link("Copy name", f"copy:{self.uids[p['name']]}") if p["name"] in self.uids else "")
                      for p in n["depth"]] or [("No recognised player", "", "", "", "")], ("Your depth", "Age", "Rating", "Contract", ""), (1, 2, 3, 4), (None, 40, 50, 65, 75))]
         if n["signings"] or n["loans"]:
@@ -795,7 +832,8 @@ class Overlay(QWidget):
                                       ui.link("Rule out", f"out:{t['uid']}", ui.MUTED)))
                                   + "<br>" + muted("Turned down?") + "&nbsp;&nbsp;" + "&nbsp;&nbsp;&nbsp;".join(
                                       [ui.link("Rejected contract", f"contract:{t['uid']}")] + ([] if t["how"] == "free" else
-                                       [ui.link("Club won't loan" if t["how"] == "loan" else "Club won't sell", f"club:{t['uid']}")])), f"{t['rating']:.1f}")
+                                       [ui.link("Club won't loan" if t["how"] == "loan" else "Club won't sell", f"club:{t['uid']}")])),
+                                  ui.pill(f"{t['rating']:.1f}", ui.level_grade(t["rating"], (self.levels or {}).get(n["code"]))))
                                  for t in ts], None, (1,), (None, 45)))
         if not n["signings"] and not n["loans"]:
             out.append(para("No realistic player in the database would improve this position."))
@@ -918,8 +956,9 @@ class Overlay(QWidget):
 
     # report
     def refresh_matches(self):
-        ms, tactic = self.store.matches(), self.store.tactic()
-        self.review = analysis.review(ms, tactic)
+        every, tactic = self.store.matches(), self.store.tactic()
+        self.review, self.match_at = analysis.review(every, tactic), self.match_at if self.match_at < len(every) else 0
+        ms = every[self.match_at:]  # an earlier match is reported as it looked at the time
         if not ms:
             self.results.setHtml(para("After a match, save your game in FM27 and the report appears here. You can also scan the match page."))
             return
@@ -928,11 +967,13 @@ class Overlay(QWidget):
         name = lambda x: f"{x['opponent']} {x['score'][0]}–{x['score'][1]}"
         club = self.store.save_detail().get("club") or "Your team"
         late = []
-        if self.waiting:
+        if self.match_at:
+            late = ["<p style='margin:6px 2px 8px 2px'>" + link("Back to the latest match", "match:0") + "</p>"]
+        elif self.waiting:
             f = self.waiting[-1]
             late = [head(f"Waiting for {f['opponent']}, {f['date']}"), para("This match isn't in yet, so the report below is for the one before. Save in FM27, "
                                                                           "or leave the match page open there for about 30 seconds.")]
-        out = late + [ui.scoreline(club, m["opponent"], m["score"], f"{m['competition']}, {m['date'] or 'date not read'}, {m['venue']}", [x["score"] for x in ms[:6]]),
+        out = late + [ui.scoreline(club, m["opponent"], m["score"], f"{m['competition']}, {m['date'] or 'date not read'}, {m['venue']}", ui.form(every[:self.match_at + 6])[self.match_at:]),
                lead(report.headline(*two)), head("Match stats", "you first"), ui.bars([(label, *cells[0]) for label, cells in report.table(two[:1])])]
         if len(two) > 1:
             out += self.more("report.before", f"the match before, {name(two[1])}", [ui.bars([(label, *cells[1]) for label, cells in report.table(two)])])
@@ -941,12 +982,13 @@ class Overlay(QWidget):
             [f"{x[k]}{s}" for k, s in (("goals", "G"), ("assists", "A")) if x[k]] + ([f"{x['minutes']}'"] if x.get("minutes") else [])), ui.rated(x["rating"]))
             for x in m["ratings"]], None, (2, 3), (None, 60, 75, 40))]
         r = self.review
-        out += [head("Recent trend", r["basis"] + "." + (" Too few competitive games to rely on yet." if r["tentative"] else "")),
+        out += [] if self.match_at else [head("Recent trend", r["basis"] + "." + (" Too few competitive games to rely on yet." if r["tentative"] else "")),
                 items([(t["change"] + ".", t["why"]) for t in r["tactics"]] + [("", s) for s in r["squad"]])]
-        if len(ms) > 1:
-            out += [head("Results"), grid([(x["date"] or "", x["opponent"], f"{x['score'][0]}–{x['score'][1]}", ui.chip(*ui.outcome(x["score"]))) for x in ms[:8]],
+        if len(every) > 1:
+            out += [head("Results", "click one for its report"), grid([(x["date"] or "", "<span>" + link(x["opponent"], f"match:{i}", ui.ACCENT if i == self.match_at else ui.TEXT) + "</span>",
+                                             f"{x['score'][0]}–{x['score'][1]}", badge) for i, (x, badge) in enumerate(zip(every[:12], ui.form(every[:12])))],
                                             None, (2, 3), (90, None, 50, 30))]
-        out += self.scorecard_html(ms)
+        out += [] if self.match_at else self.scorecard_html(ms)
         if not tactic["instructions"]:
             out.append(note("Your team instructions aren't in the save. Open them in FM27 and press Scan so suggestions can take them into account."))
         self.results.setHtml(ui.build(out))
@@ -1000,7 +1042,7 @@ class Overlay(QWidget):
         self.table.setRowCount(len(self.players))
         self.table.setEditTriggers(QTableWidget.NoEditTriggers if saved else QTableWidget.DoubleClicked | QTableWidget.EditKeyPressed)
         if saved:
-            self.table.setToolTip("Click a player for his card, or a heading to sort")
+            self.table.setToolTip("Click a player for his card, or a heading to sort. Badges compare him with your league's average for the position")
         shape = picker.shape_from(self.players)[0]
         for r, p in enumerate(self.players):
             if saved:
@@ -1012,8 +1054,10 @@ class Overlay(QWidget):
                     cell = ui.Cell(t, decimals=c in (3, 5))
                     if c == 0:
                         cell.setData(Qt.UserRole, r)
-                    if c in (4, 5):
+                    if c == 4:
                         cell.setForeground(QColor(ui.GOOD if worth else ui.MUTED))
+                    if c in (3, 5) and t != "":
+                        cell.setData(ui.GRADE, ui.level_grade(t, (self.levels or {}).get(code if c == 3 else new["code"])))
                     self.table.setItem(r, c, cell)
                 continue
             for c, f in enumerate(("name", "position", "ability", "potential", "picked")):
@@ -1022,6 +1066,18 @@ class Overlay(QWidget):
         if saved:
             self.table.sortItems(3, Qt.DescendingOrder)
         self.table.blockSignals(False)
+        self.filter_squad()
+
+    def filter_squad(self, *_):
+        """Show only players whose name matches the search and who can play in the chosen area."""
+        want, words = GROUPS[self.groups.checkedButton().text()], self.search.text().lower().split()
+        for r in range(self.table.rowCount()):
+            item = self.table.item(r, 0)
+            if not item:
+                continue
+            i = item.data(Qt.UserRole)
+            p = self.players[r if i is None else i]
+            self.table.setRowHidden(r, not (all(w in p["name"].lower() for w in words) and (not want or want & reader.parse_positions(p["position"]))))
 
     def fit_columns(self):
         """The user's widths, or ours. Until its own edge is dragged, the player column takes whatever room is left."""
@@ -1083,7 +1139,7 @@ class Overlay(QWidget):
             self.xi.setHtml(para(str(e)))
             return
         self.store.add_advice(self.scan_id, self.advice)
-        self.changes = coach.swaps(self.players, self.advice)
+        self.changes, self.tried = coach.swaps(self.players, self.advice), {}
         lineup = self.advice["lineup"]
         self.show_team(next((str(i) for i, x in enumerate(lineup) if x["new"]), "0"))
 
@@ -1091,15 +1147,21 @@ class Overlay(QWidget):
         """The suggested team, with one position explained."""
         a, o, by, self.spot = self.advice, self.opponent, {p["name"]: p for p in self.players}, spot
         team, ms = [], self.store.matches()
-        for i, x in enumerate(a["lineup"]):
+        lineup = [x | {"name": self.tried[str(i)], "notes": [], "new": False, "tried": True} if str(i) in self.tried else x for i, x in enumerate(a["lineup"])]
+        for i, x in enumerate(lineup):
             low = [n for n in x["notes"] if not n.startswith(("averaging", "ability", "listed"))]
-            form = next((n.split(" in ")[0].replace("averaging", "Form") for n in x["notes"] if n.startswith("averaging")), "")
-            team.append({"key": str(i), "code": next(iter(reader.parse_positions(x["slot"]))), "title": x["name"].split()[-1], "edge": ui.ACCENT if x["new"] else ui.LINE,
-                         "lines": [(x["slot"], ui.MUTED), ("Not match fit", ui.FAIR) if low else ("Comes in", ui.ACCENT) if x["new"] else (form, ui.MUTED)]})
+            p = by[x["name"]]
+            if x.get("tried") and p.get("attrs"):
+                low = p["condition"] < 8000 or p["sharpness"] < 7000
+            recent = [r["rating"] for m in ms[:5] for r in m["ratings"] if r["name"] == x["name"]]
+            form = (f"Form {sum(recent) / len(recent):.1f}", ui.match_grade(sum(recent) / len(recent))) if recent else ("No form yet", ui.MUTED)
+            says = ("Not match fit", ui.FAIR) if low else ("Your pick", ui.ACCENT) if x.get("tried") else ("Comes in", ui.ACCENT) if x["new"] else form
+            team.append({"key": str(i), "code": next(iter(reader.parse_positions(x["slot"]))), "title": x["name"].split()[-1], "edge": ui.ACCENT if x["new"] or x.get("tried") else ui.LINE,
+                         "tip": f"{x['name']}, {x['slot']}. {form[0]}. Click to see why, and who else could play", "lines": [(x["slot"], ui.MUTED), says]})
         self.team.show_team(team, spot)
         self.team.show()
         self.against.setText(f"{o['name']} {'at home' if o['home'] else 'away'}, {o['date']}" if o else "Suggested team")
-        out, x = [], a["lineup"][int(spot)]
+        out, x = [], lineup[int(spot)]
         read = o and o["read"]
         if read:
             out.append(para(f"On paper you're {read['level']}." if read["level"] != "evenly matched" else "On paper you're evenly matched."))
@@ -1107,7 +1169,8 @@ class Overlay(QWidget):
             out.append(note("No detail on this opponent yet. Save your game in FM27 to bring in their squad."))
         if not a["shape_read"]:
             out.append(note("Could not read your formation, so this assumes 4-2-3-1."))
-        out += today.pick(by[x["name"]], x["slot"], self.players, {y["name"] for y in a["lineup"]}, self.levels, ms)
+        out += self.tried_html(by)
+        out += today.pick(by[x["name"]], x["slot"], self.players, {y["name"] for y in lineup}, self.levels, ms, x.get("tried", False))
         if x["notes"]:
             out.append(para((x["name"] + ":", ", ".join(x["notes"]) + ".")))
         if self.changes:
@@ -1119,7 +1182,7 @@ class Overlay(QWidget):
         if read and read["tips"]:
             out += [head("Tactics for this opponent"), items([(t["change"] + ".", t["why"]) for t in read["tips"]])]
         if o and o["results"]:
-            out += [head("Their last results"), grid([(r["date"][:-5], r["opponent"], f"{r['score'][0]}–{r['score'][1]}", ui.chip(*ui.outcome(r["score"])))
+            out += [head("Their last results"), grid([(r["date"][:-5], r["opponent"], f"{r['score'][0]}–{r['score'][1]}", ui.pill(*ui.outcome(r["score"])))
                                                       for r in o["results"]], None, (2, 3), (60, None, 50, 30))]
         for title, rows in (("Out of your current XI", a["dropped"] if not self.changes else []), ("Watch out for", a["alerts"])):
             if rows:
@@ -1129,6 +1192,26 @@ class Overlay(QWidget):
         if a["changes"]:
             how = [head("Since the last update"), items([("", x) for x in a["changes"]])] + how
         self.xi.setHtml(ui.build(out + self.more("next.more", "what changed and how this works", how)))
+
+    def try_player(self, name):
+        """Put someone else in the position being looked at, or go back to the suggested team with no name."""
+        first = self.advice["lineup"][int(self.spot)]["name"]
+        self.tried = {} if not name else {k: v for k, v in self.tried.items() if k != self.spot} | ({} if name == first else {self.spot: name})
+        self.show_team(self.spot)
+
+    def tried_html(self, by):
+        """What the user's own picks change, position by position."""
+        if not self.tried:
+            return []
+        out, total = [], 0
+        for i, name in self.tried.items():
+            x = self.advice["lineup"][int(i)]
+            gap = picker.value(by[name], x["slot"]) - picker.value(by[x["name"]], x["slot"])
+            total += gap
+            out.append((f"{name} for {x['name']}, {x['slot']}", ui.pill(f"{gap:+.1f}", ui.grade(gap, 1, .2, -.2, -1))))
+        verdict = "About as strong as the suggested team." if abs(total) < .3 else f"{'Stronger' if total > 0 else 'Weaker'} than the suggested team on paper."
+        return [head("Your changes", verdict), grid(out, None, (1,), (None, 60)),
+                "<p>" + link("Back to the suggested team", "try:") + "</p>", note("Counts ability in the position, fitness and form. It can't judge partnerships or your tactics.")]
 
     def corrected(self, item):
         field = ("name", "position", "ability", "potential", "picked")[item.column()]

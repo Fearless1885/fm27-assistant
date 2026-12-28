@@ -49,6 +49,14 @@ def hidden(settled, days_since):
     return {k for k, (status, date) in settled.items() if status == "ignore" or 0 <= days_since(date) <= DONE_FOR}
 
 
+def attribute_bars(attrs, average, key):
+    """The attributes that matter most where he plays, each against the league."""
+    bar = lambda v: ("<table width='100%' cellspacing='0' cellpadding='0'><tr>" + f"<td width='{v * 5}%' bgcolor='{ui.ACCENT}' style='font-size:3pt'>&nbsp;</td>"
+                     + (f"<td width='{100 - v * 5}%' bgcolor='{ui.LINE}' style='font-size:3pt'>&nbsp;</td>" if v < 20 else "") + "</tr></table>")
+    return grid([(a.replace("_", " ").capitalize(), bar(attrs[a]), ui.pill(attrs[a], ui.attribute_grade(attrs[a], average[a])), muted(f"league {average[a]:.0f}"))
+                 for a in key], None, (2, 3), (125, None, 40, 80))
+
+
 def rows(todo, start=0):
     """Advice as rows with a thin coloured edge. Links carry the row's number."""
     out = ""
@@ -70,10 +78,10 @@ def card(p, shape, levels, rivals, matches, moved):
     tint = lambda text, c: f"<span style='color:{c}'><b>{ui.esc(str(text))}</b></span>"
     facts = []
     if code:
-        facts.append((f"Rating at {picker.SLOT[code]}", tint(f"{now:.1f}", band(now - levels[code], .5, -.5) if levels and code in levels else ui.TEXT), level(code)))
+        facts.append((f"Rating at {picker.SLOT[code]}", ui.pill(f"{now:.1f}", ui.level_grade(now, (levels or {}).get(code))), level(code)))
     played = [r["rating"] for m in matches[:5] for r in m["ratings"] if r["name"] == p["name"]]
     if played:
-        facts.append(("Recent match ratings", "<span>" + "&nbsp;&nbsp;".join(ui.rated(v) for v in played) + "</span>", f"average {mean(played):.1f}, newest first"))
+        facts.append(("Recent match ratings", "<span>" + "&nbsp;".join(ui.rated(v) for v in played) + "</span>", f"average {mean(played):.1f}, newest first"))
     facts.append(("Condition", tint(f"{p['condition'] // 100}%", band(p["condition"], 10001, 8000)), "injured lately, check in FM27" if p["hurt"] else ""))
     facts.append(("Match sharpness", tint(f"{p['sharpness'] // 100}%", band(p["sharpness"], 10001, 7000)), ""))
     if p["mor"] is not None:
@@ -89,6 +97,8 @@ def card(p, shape, levels, rivals, matches, moved):
         out.append("<p style='margin:8px 0 4px 0'>" + (f"<b>Strengths</b> {ui.esc(say(best))}." if best else "No standout strengths for this league.") + "</p>")
         if worst:
             out.append(f"<p style='margin:0 0 4px 0'><b>Weaknesses</b> {ui.esc(say(worst))}.</p>")
+    if code and code in rivals:
+        out += [f"<p style='margin:10px 0 2px 0'><b>What matters most at {picker.SLOT[code]}</b></p>", attribute_bars(p["attrs"], rivals[code], key[:9])]
     if moved and (moved["up"] or moved["down"]):
         out.append(f"<p style='margin:0 0 4px 0'><b>Recently</b> {ui.esc(', '.join(moved['up'] + moved['down']))}.</p>")
     t = p.get("retrain")
@@ -109,7 +119,7 @@ def league_attributes(rivals):
     return {c: {a: mean(x[a] for x in v) for a in v[0]} for c, v in out.items() if len(v) >= 10}
 
 
-def pick(p, slot, players, chosen, levels, matches):
+def pick(p, slot, players, chosen, levels, matches, tried=False):
     """Why a player was picked in a position, and who else could play there."""
     code = next(iter(parse_positions(slot)))
     score = lambda q: picker.role_rating(q, code) * picker.familiar(q, code) if q.get("attrs") else picker.rating(q)
@@ -118,6 +128,7 @@ def pick(p, slot, players, chosen, levels, matches):
     who = lambda q: f"<b>{ui.link(q['name'], 'player:' + str(q['uid']), ui.TEXT)}</b>" if q.get("uid") else f"<b>{ui.esc(q['name'])}</b>"
     form = {q["name"]: [r["rating"] for m in matches[:5] for r in m["ratings"] if r["name"] == q["name"]] for q in (p, *others)}
     fit = lambda q: f"{q['condition'] // 100}% / {q['sharpness'] // 100}%" if q.get("attrs") else ""
-    return [head(slot, average + "Best overall for role, fitness and form."),
-            grid([(who(q), f"{score(q):.1f}", f"{mean(form[q['name']]):.1f}" if form[q["name"]] else "–", fit(q)) for q in (p, *others)],
-                 ("Picked first, then the alternatives", "Rating", "Form", "Fit / sharp"), (1, 2, 3), (None, 50, 45, 85))]
+    return [head(slot, average + ("Your pick." if tried else "Best overall for role, fitness and form.")),
+            grid([(who(q), ui.pill(f"{score(q):.1f}", ui.level_grade(score(q), (levels or {}).get(code) if q.get("attrs") else None)),
+                   ui.rated(mean(form[q["name"]])) if form[q["name"]] else "–", fit(q), "" if q is p else ui.link("Try", f"try:{q['name']}")) for q in (p, *others)],
+                 ("Your pick, then the others" if tried else "Picked first, then the alternatives", "Rating", "Form", "Fit / sharp", ""), (1, 2, 3, 4), (None, 50, 45, 85, 30))]

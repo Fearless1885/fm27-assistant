@@ -48,7 +48,11 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Squad columns:** drag the edge of a heading to resize it. “Lock columns” stops them moving, and “Reset widths” puts them back. Both are remembered.
 
-**Settings (gear icon):** dark or light colours, text size, opacity, your own transfer and wage limits, ages to sign and loans. Saved in `data\settings.json`.
+**Badges:** match ratings are solid green from 8.0, tinted green from 7.3, amber at 6.4 or less and red at 6.0 or less. Player ratings use the same scale against your league's average for the position (+1, +0.3, -0.3, -1).
+
+**Try a player:** on Next match, click a position, then “Try” beside another player. Nothing in FM27 changes.
+
+**Settings (gear icon):** dark, midnight or light skin (previewed as you choose), text size, opacity, your own transfer and wage limits, ages to sign and loans. Saved in `data\settings.json`.
 
 **After an FM27 update:** if the save can't be read, or only partly, the overlay says so. Settings has “Check for an update”, which installs the newest fmsave from PyPI, tests it on your save, and goes back to the old version if it reads less.
 
