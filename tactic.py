@@ -6,8 +6,11 @@ instructions only as unnamed numbers: those are known once the tactics screen ha
 from statistics import mean, pstdev
 
 import coach
+import market
+import picker
+import rest
 import ui
-from formation import signed
+from formation import code_of, signed
 from ui import grid, head, items, lead, link, muted, note
 
 CLOSE, FAR, EDGE = .3, .8, .5  # points: styles nearer than CLOSE are as good as level, further than FAR is a poor match, and an instruction needs a gap of EDGE
@@ -48,6 +51,10 @@ SETTINGS = [
     ("Progress Through", [("right", ("pace", "crossing", "dribbling"))], [("left", ("pace", "crossing", "dribbling"))], "The right", "The left")]
 ALREADY = {"More direct": "direct", "Shorter": "short", "Higher": "high", "Lower": "low", "Wider": "wide", "Narrower": "narrow", "Floated": "float", "Low": "low", "Run at defence": "run",
            "Dribble less": "less", "Encourage": "encourage", "Discourage": "discourage", "More often": "more", "Less often": "less", "The right": "right", "The left": "left"}  # how a scan would show it
+# What a scanned instruction asks of one player: (instruction, how a scan shows it, who, attributes, what to call it)
+ASKS = [("Crossing Style", "low", "st", ("pace", "acceleration"), "Low crosses"), ("Crossing Style", "float", "st", ("heading", "jumping_reach"), "Floated crosses"),
+        ("Pass Reception", "space", "st", ("pace", "acceleration"), "Passing into space"), ("Dribbling", "encourage", "wide", ("dribbling", "pace"), "Running at defence")]
+CLASH, BETTER, WORSE, MOST = 2.5, 2, 1, 2  # how far under the league a player must be, how much more an alternative must offer, what may be lost overall, and how many to show
 LEVELS = ["Very defensive", "Defensive", "Cautious", "Balanced", "Positive", "Attacking", "Very attacking"]
 
 
@@ -76,6 +83,9 @@ def check(players, rivals, now=None):
         gaps = [(a - b, WHO[x[0]][2]) for x in parts for a, b in [look(*x)]]
         return sum(g * n for g, n in gaps) / sum(n for _, n in gaps)
 
+    style = (now.get("style") or "").removeprefix("Custom ").strip()
+    asks = [(who, attrs, look(who, attrs)[1], style) for who, attrs, weight in STYLES.get(SAME.get(style, style), ()) if weight > 1]
+    asks += [(who, attrs, look(who, attrs)[1], say) for name, shown, who, attrs, say in ASKS if shown in ((now.get("instructions") or {}).get(name) or "").lower()]
     styles = []
     for name, needs in STYLES.items():
         parts = [(who, attrs, *look(who, attrs)) for who, attrs, _ in needs]
@@ -93,9 +103,35 @@ def check(players, rivals, now=None):
                          "now": set_to, "done": bool(want and set_to and ALREADY[want] in set_to.lower())})
     levels = [coach._strength(c) for c in clubs]
     gap = (coach._strength(ours) - mean(levels)) / (pstdev(levels) or 1)
-    style = (now.get("style") or "").removeprefix("Custom ").strip()
-    return {"styles": sorted(styles, key=lambda s: -s["score"]), "settings": sorted(settings, key=lambda s: -abs(s["gap"])), "style": style, "mentality": now.get("mentality"),
+    return {"asks": asks, "styles": sorted(styles, key=lambda s: -s["score"]), "settings": sorted(settings, key=lambda s: -abs(s["gap"])), "style": style, "mentality": now.get("mentality"),
             "level": gap, "rank": sum(v > coach._strength(ours) for v in levels) + 1, "of": len(clubs) + 1}
+
+
+def clashes(c, xi, pool):
+    """Players in a team who are far from what the tactic asks of their position. xi: [(slot, player)]. pool: who else could play
+    -> [{name, slot, by: what asks for it, who, attrs, ours, league, instead: (name, their figure) or None}] worst first"""
+    out, playing = [], {p["name"] for _, p in xi}
+    for slot, p in xi:
+        if not p.get("attrs"):
+            continue
+        fits = lambda q, need: mean(q["attrs"][a] for a in need)
+        found = [(league - fits(p, attrs), who, attrs, league, by) for who, attrs, league, by in (c or {}).get("asks", ()) if code_of(slot) in WHO[who][1]]
+        if not found or max(found)[0] < CLASH:
+            continue
+        gap, who, attrs, league, by = max(found)
+        able = [q for q in pool if q["name"] not in playing and q.get("attrs") and picker.available(q) and not rest.needs(q) and picker.fit(q, slot) >= .9
+                and fits(q, attrs) >= fits(p, attrs) + BETTER and market.quality(q, code_of(slot)) >= market.quality(p, code_of(slot)) - WORSE]
+        best = max(able, key=lambda q: picker.value(q, slot), default=None)
+        out.append({"name": p["name"], "slot": slot, "by": by, "who": who, "attrs": attrs, "ours": fits(p, attrs), "league": league, "gap": gap, "instead": best and (best["name"], fits(best, attrs))})
+    return sorted(out, key=lambda x: -x["gap"])[:MOST]
+
+
+def clash_why(x):
+    """The reason in words, and who would suit it better."""
+    text = f"{x['by']} needs {_say(x['attrs'])} in this position. {x['name'].split()[-1]} averages {x['ours']:.1f}, against {x['league']:.1f} for the league."
+    if x["instead"]:
+        return text + f" {x['instead'][0]} suits it better ({x['instead'][1]:.1f})."
+    return text + " Nobody else available suits it much better, so consider changing the instruction or style."
 
 
 def compare(part):

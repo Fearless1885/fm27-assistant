@@ -56,6 +56,7 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Substitutes:** the Next match page suggests a bench and which changes to make after an hour, when you need a goal and when you are ahead (`subs.py`).
 
+**Doesn't suit your tactic:** warns when a picked player is far below the league in what your style, or an instruction you've scanned, relies on in his position, such as a slow striker in a counter-attack. It names someone who suits it better if there is one (`tactic.clashes`).  
 **Formation builder:** press Formations on the Next match page, then drag positions or pick a ready-made shape to see how well your players suit it (`formation.py`). Switch between In possession and Out of possession to see and change where the same players stand with and without the ball; it starts from the shapes in your save. “Use this formation” makes every page work from it. FM27 itself is never changed.
 
 **Tactic check:** press Tactic check on the Next match page to see which styles of play and team instructions suit your players, compared with the best at every other club in your league (`tactic.py`). It reads your style and mentality from the save. Scan the tactics screen to compare your instructions too. FM27 itself is never changed.

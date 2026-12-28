@@ -1048,6 +1048,13 @@ class Overlay(QWidget):
             bar.setValue(at)
 
     # today
+    def misfits(self, xi=None):
+        """Players far from what the tactic asks for, in the team picked in FM27 or the one given. xi: [(slot, name)]"""
+        by, off = {p["name"]: p for p in self.players}, self.barred()
+        if xi is None:
+            xi = [(by[n]["picked"], n) for n in picker.started(self.players)]
+        return tactic.clashes(self.style_check, [(s, by[n]) for s, n in xi if n in by], [p for n, p in by.items() if n not in off])
+
     def refresh_today(self):
         date, detail = self.store.latest_save()[1], self.store.save_detail()
         if not detail:
@@ -1059,7 +1066,7 @@ class Overlay(QWidget):
         if self.waiting:
             out += [head("Save your game"), para(f"You've played {report.names(f['opponent'] for f in self.waiting)} since your last save. "
                                                  "Save in FM27 and the result comes in by itself. For just the report, leave the match page open in FM27 for about 30 seconds.")]
-        everything = today.advice(self.changes, o, self.sessions, self.notes, self.plan, self.marks, self.retry.items(), self.deals, self.rotation, self.youth)
+        everything = today.advice(self.changes, o, self.sessions, self.notes, self.plan, self.marks, self.retry.items(), self.deals, self.rotation, self.youth, self.misfits())
         off = today.hidden(self.store.settled(), lambda d: (when(now) - when(d)).days)
         self.todo = [t for t in everything if t["key"] not in off]
         out += [head("What to do now"), today.rows(self.todo[:6]) if self.todo else para("Nothing needs changing. Save after your next match for new advice.")]
@@ -1822,11 +1829,13 @@ class Overlay(QWidget):
         read = o and o["read"]
         yours = swap.yours(names, first, slots, by, ms, self.who)
         choose = swap.position(names, slots, int(spot), by, [p for n, p in by.items() if later or n not in self.barred()], self.levels, ms, self.who, self.more, x.get("tried", False))
+        clash = [(f"{c['name']}, {c['slot']}.", tactic.clash_why(c)) for c in self.misfits(list(zip(slots, names)))]
+        clash = [head("Doesn't suit your tactic"), items(clash)] if clash else []
         if later:
             chose = [self.rotation[i]["fixture"]["opponent"] for i in range(self.ahead) if self.trials.get(self.day(i))]
             out.append(note("Fitness is what we expect on the day, " + (f"with your team against {report.names(chose)}." if chose else "if the suggested teams play before then.")))
             bench = self.substitutes(lineup, by, seen["minutes"])
-            self.xi.setHtml(ui.build(out + yours + choose + subs.section(bench, self.who) + [note(rotation.ABOUT)]))
+            self.xi.setHtml(ui.build(out + clash + yours + choose + subs.section(bench, self.who) + [note(rotation.ABOUT)]))
             return
         if read:
             out.append(para(f"On paper you're {read['level']}." if read["level"] != "evenly matched" else "On paper you're evenly matched."))
@@ -1836,7 +1845,7 @@ class Overlay(QWidget):
             out.append("<p>" + muted(f"Using your {formation.name(picker.CHOSEN)}. FM27 has {formation.name(picker.shape_saved(self.players)[0])}.") + " " + link("Use FM27's", "shape:clear") + "</p>")
         if not a["shape_read"]:
             out.append(note("Could not read your formation, so this assumes 4-2-3-1."))
-        out += yours + choose
+        out += clash + yours + choose
         p = by[x["name"]]
         if p.get("uid") and p.get("attrs") and p.get("senior"):
             out.append("<p>" + (muted(f"{x['name'].split()[-1]} {resting.tires(p)}. ") if resting.tires(p) else "")

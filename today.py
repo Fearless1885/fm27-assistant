@@ -5,6 +5,7 @@ import market
 import picker
 import rest
 import rotation
+import tactic
 import ui
 from reader import parse_positions
 from ui import grid, head, muted, para
@@ -14,7 +15,7 @@ WAIT = 30  # in-game days before trying again after a refusal. A rough guess: th
 REFUSED = {"contract": "Rejected your contract", "club": "His club said no"}
 
 
-def advice(changes, opponent, sessions, notes, plan, marks, retry=(), deals=(), ahead=(), young=()):
+def advice(changes, opponent, sessions, notes, plan, marks, retry=(), deals=(), ahead=(), young=(), clash=()):
     """Everything worth doing, most urgent first. -> [{key, kind, title, why, go, colour}]
     Keys for match advice name the match, so marking one only hides it for that match."""
     out, game = [], (opponent or {}).get("date", "")
@@ -25,6 +26,9 @@ def advice(changes, opponent, sessions, notes, plan, marks, retry=(), deals=(), 
     for s in [s for s in changes if not s["close"]][:2]:
         add(f"{game}|swap|{s['in']}|{s['out']}", "Team", f"Start {s['in']} for {s['out']}, {s['slot']}", s["why"] + ".", "go:next",
             ui.POOR if "injured" in s["why"] else ui.FAIR)
+    leaving = {s["out"] for s in changes if not s["close"]}
+    for x in [x for x in clash if x["name"] not in leaving][:1]:  # already being replaced: one reason is enough
+        add(f"{game}|clash|{x['name']}", "Tactics", f"{x['name']} doesn't suit your tactic, {x['slot']}", tactic.clash_why(x), "go:next", ui.FAIR)
     for m in [m for m in ahead if m["rest"]][:1]:
         f, names = m["fixture"], [r["out"] for r in m["rest"]]
         add(f"{f['date']}|rest|{'|'.join(names)}", "Fitness", f"Rest {rotation.names_of(names)} against {f['opponent']}",
