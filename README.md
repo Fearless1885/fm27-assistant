@@ -52,6 +52,8 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Rotation:** the Next match page plans the next three matches: who to rest, who should start instead, and who needs minutes (`rotation.py`). Fitness is a forecast from days between matches, stamina and past recovery, and is redone after every save. If the clock has passed a match you haven't saved, the picked team is assumed to have played it.
 
+**Rest:** FM27's “Rst” tag isn't in the save. Open FM27's squad list and press Scan to bring the tags in, or click “Mark as needing rest” under the player on the Next match page or on their card. They then start only if nobody else is close, for 10 in-game days or until you click “Rested now”. Anyone with a rest tag, or stamina of 8 or less, gets a planned change after an hour, before the match and in the live suggestions (`rest.py`).
+
 **Substitutes:** the Next match page suggests a bench and which changes to make after an hour, when you need a goal and when you are ahead (`subs.py`).
 
 **Formation builder:** press Formations on the Next match page, then drag positions or pick a ready-made shape to see how well your players suit it (`formation.py`). “Use this formation” makes every page work from it. FM27 itself is never changed.

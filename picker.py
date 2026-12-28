@@ -147,7 +147,7 @@ def readiness(p):
     con = 1 if p["con"] is None else p["con"]
     con = float(np.interp(con, [.25, .5, .8], [.82, .95, 1]))
     sharp = .9 + .1 * (.5 if p["shp"] is None else p["shp"])
-    tired = 1 if p["fatigue"] is None or p["fatigue"] >= .5 else .88
+    tired = 1 if p["fatigue"] is None else float(np.interp(p["fatigue"], [0, .5], [.8, 1]))  # 0: FM27 says he needs a rest
     morale = .95 + .05 * (.5 if p["mor"] is None else p["mor"])
     return con * sharp * tired * morale * form_factor(p.get("form"))
 
@@ -205,7 +205,7 @@ def _notes(p):
     if p["shp"] is not None and p["shp"] < .45:
         out.append("short of match sharpness")
     if p["fatigue"] is not None and p["fatigue"] < .5:
-        out.append("fatigued")
+        out.append("in need of a rest" if p.get("rest_until") else "fatigued")
     if p["mor"] is not None and p["mor"] < .38:
         out.append("low morale")
     if p["ability_maybe"]:
@@ -229,6 +229,9 @@ def training_review(players, detail):
             out.append(f"{games} matches in the week of {w['start']}. Rotate the team and keep sessions light.")
     pool = [p for p in players if p.get("attrs") and p["senior"] and not p["hurt"]]
     tired = [p["name"] for p in pool if p["condition"] < 8000]
+    marked = [p["name"] for p in pool if p.get("rest_until")]
+    if marked:
+        out.append("Rest " + ", ".join(marked) + ": leave them out or take them off after an hour, and lighten their training in FM27.")
     rusty = [p["name"] for p in pool if p["sharpness"] < 7000 and p["condition"] >= 8000]
     if tired:
         out.append("Rest before the next match: " + ", ".join(tired) + " (condition under 80%).")

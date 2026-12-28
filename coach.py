@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from statistics import mean, pstdev
 
 import picker
+import rest
 from market import quality
 from reader import parse_positions
 
@@ -82,11 +83,16 @@ def swaps(players, advice):
         gone.remove(old)
         gain = picker.value(p, x["slot"]) - (picker.value(old, x["slot"]) if picker.available(old) else 0)
         better, fresher = quality(p, code) - quality(old, code), picker.readiness(p) - picker.readiness(old)
-        why = (f"{old['name']} may be injured" if not picker.available(old) else "suits the role better and is readier to play" if better > .2 and fresher > .02
+        why = (f"{old['name']} may be injured" if not picker.available(old) else f"{old['name'].split()[-1]} needs a rest" if rest.needs(old) and not rest.needs(p) else "suits the role better and is readier to play" if better > .2 and fresher > .02
                else "suits the role better" if better > .2 else "fitter, sharper or in better form" if fresher > .02 else "slightly better all round")
+        moved = old["picked"] != x["slot"] and next((by[y["name"]] for y in advice["lineup"] if y["slot"] == old["picked"] and not y["new"] and by[y["name"]]["picked"] != y["slot"]), None)
+        if moved and picker.available(old):  # two moves in one, so compare the pair of them
+            gain += picker.value(old, x["slot"]) + picker.value(moved, old["picked"]) - picker.value(old, old["picked"]) - picker.value(moved, x["slot"])
+            better, why = 0, f"{moved['name']} moves to {old['picked']}, and {p['name'].split()[-1]} is the best of the others at {x['slot']} ({quality(p, code):.1f} there)"
         there = f" ({quality(p, code):.1f} there, against {quality(old, code):.1f})" if better > .2 else ""
         out.append({"in": p["name"], "out": old["name"], "slot": x["slot"], "gain": round(gain, 2),
-                    "why": why + there, "close": gain < .3})
+                    "close": gain < .3,
+                    "why": why + there + (f". {p['name'].split()[-1]} {rest.tires(p)}, so plan to make a change after an hour" if rest.tires(p) else "")})
     return sorted(out, key=lambda s: -s["gain"])
 
 

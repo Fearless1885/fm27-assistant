@@ -10,6 +10,7 @@ import numpy as np
 import market
 import picker
 import reader
+import rest
 import ui
 from match import STATS, _cx, _cy, _key, _num, same_player
 from reader import parse_positions
@@ -185,7 +186,7 @@ def _worth(p, code):
 
 def _best(bench, code, gone):
     """The best man to come on in a position."""
-    options = [(p, r) for p, r in bench if p["name"] not in gone and picker.familiar(p, code) >= .8 and r["legs"] in (None, 0, 1)]
+    options = [(p, r) for p, r in bench if p["name"] not in gone and picker.familiar(p, code) >= .8 and r["legs"] in (None, 0, 1) and not rest.needs(p)]
     return max(options, key=lambda t: _worth(t[0], code), default=(None, None))[0]
 
 
@@ -219,6 +220,14 @@ def advise(now, home, players):
             if sub and _worth(sub, code) >= _worth(p, code) - SENSE - (r["legs"] == 3):
                 change(p, code, sub, f"{last(p['name'])} is {LEGS[r['legs']]}" + (f" and rated {r['rating']:.1f}." if poor else ".") if tired else f"{last(p['name'])} is having a poor game, rated {r['rating']:.1f}.",
                        ui.POOR if r["legs"] == 3 else ui.FAIR)
+    if left and minute >= 58:  # those who can't last, before it shows
+        for p, r in sorted(on, key=lambda t: (not rest.needs(t[0]), t[0]["attrs"].get("stamina", 11))):
+            why = rest.tires(p)
+            if not why or r["slot"] == "GK" or p["name"] in off or not changes() or not rest.needs(p) and r["legs"] == 0:
+                continue
+            sub = _best(bench, r["slot"], gone)
+            if sub and _worth(sub, r["slot"]) >= _worth(p, r["slot"]) - rest.CLOSE:
+                change(p, r["slot"], sub, f"{last(p['name'])} {why}, so shouldn't play the full 90 minutes.", ui.FAIR)
     xg, shots = stats.get("xg"), stats.get("shots")
     behind = xg and xg[1] - xg[0] >= .7 or not xg and shots and shots[1] - shots[0] >= 7
     if lead < 0 and minute >= 55 or lead == 0 and minute >= 75 and not behind:
@@ -233,10 +242,10 @@ def advise(now, home, players):
     elif lead == 1 and minute >= 78:
         add("Protect the lead", "Go cautious and waste a little time." + (" Use your changes to slow the game." if changes() > 0 else ""), ui.GOOD, plan)
     elif lead >= 2 and minute >= 60 and changes() > 0:
-        rest = min((t for t in on if t[1]["slot"] != "GK" and t[0]["name"] not in off), key=lambda t: t[0]["attrs"].get("stamina", 11), default=None)
-        sub = rest and _best(bench, rest[1]["slot"], gone)
+        tiring = min((t for t in on if t[1]["slot"] != "GK" and t[0]["name"] not in off), key=lambda t: t[0]["attrs"].get("stamina", 11), default=None)
+        sub = tiring and _best(bench, tiring[1]["slot"], gone)
         if sub:
-            change(rest[0], rest[1]["slot"], sub, "The game is nearly safe, so rest him for the next one.", ui.GOOD)
+            change(tiring[0], tiring[1]["slot"], sub, "The game is nearly safe, so save some legs for the next one.", ui.GOOD)
     if minute >= 25 and behind and lead >= 0:
         add("Tighten up", (f"They lead {xg[1]:.1f} to {xg[0]:.1f} on xG" if xg else f"They have {shots[1]:.0f} shots to your {shots[0]:.0f}") + ", so drop the mentality or defensive line a step.", ui.FAIR, plan)
     elif minute >= 25 and shots and xg and shots[0] >= 7 and xg[0] / shots[0] < .07:

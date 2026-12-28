@@ -3,6 +3,7 @@ from statistics import mean
 
 import market
 import picker
+import rest
 import rotation
 import ui
 from reader import parse_positions
@@ -95,6 +96,12 @@ def card(p, shape, levels, rivals, matches, moved, deal=None):
     if played:
         facts.append(("Recent match ratings", "<span>" + "&nbsp;".join(ui.rated(v) for v in played) + "</span>", f"average {mean(played):.1f}, newest first"))
     facts.append(("Condition", tint(f"{p['condition'] // 100}%", band(p["condition"], 10001, 8000)), "injured lately, check in FM27" if p["hurt"] else ""))
+    if p.get("fatigue_raw") is not None:
+        facts.append(("Fatigue", tint(*("Medium or more", ui.FAIR) if p["fatigue_raw"] >= rest.MEDIUM else ("Light", ui.TEXT)), "builds up with every match"))
+    if p.get("senior"):
+        marked = p.get("rest_until")
+        facts.append(("Rest", f"<span>{tint(f'Needs rest until {marked}', ui.FAIR)}&nbsp;&nbsp;{ui.link('Rested now', 'rested:' + str(p['uid']))}</span>" if marked
+                      else ui.link("Mark as needing rest", f"rest:{p['uid']}"), "" if marked or not rest.tires(p) else f"{rest.tires(p)}, so may not last 90 minutes"))
     facts.append(("Match sharpness", tint(f"{p['sharpness'] // 100}%", band(p["sharpness"], 10001, 7000)), ""))
     if p["mor"] is not None:
         facts.append(("Morale", tint("Good" if p["mor"] >= .6 else "Fair" if p["mor"] >= .45 else "Poor", band(p["mor"], 2, .45)), ""))

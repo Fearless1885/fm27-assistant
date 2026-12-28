@@ -3,6 +3,7 @@ import re
 
 import market
 import picker
+import rest as resting
 from reader import parse_positions
 from ui import grid, head, muted, note
 
@@ -54,7 +55,8 @@ def plan(xi, players, minutes=(), levels=None):
         return None
     names = {p["name"] for _, p in xi}
     pool = [p for p in players if p["name"] not in names and p.get("attrs") and picker.available(p)]
-    hour = [m for m in minutes if m["off"] in names and m["on"] not in names][:MOST]
+    hour = [m for m in minutes if m["off"] in names and m["on"] not in names]
+    hour = (resting.early(xi, pool, {n for m in hour for n in (m["on"], m["off"])}) + hour)[:MOST]
     got = bench(xi, pool, {m["on"] for m in hour}, size(players))
     if not got:
         return None
@@ -112,7 +114,7 @@ def section(p, who):
         return []
 
     def change(m):
-        return f"{who(m['on'])} for {who(m['off'])}, " + (f"as an extra {m['slot']}" if m["extra"] else m["slot"])
+        return f"{who(m['on'])} for {who(m['off'])}, " + (f"as an extra {m['slot']}" if m["extra"] else m["slot"]) + (". " + muted(f"{m['off'].split()[-1]} {m['why']}") if m.get("why") else "")
     lines = lambda ms, nothing: "<span>" + ("<br>".join(change(m | {"extra": m.get("extra", False)}) for m in ms) or nothing) + "</span>"
     named = "<br>".join(who(b["name"]) + ("&nbsp;&nbsp;" + muted("covers " + ", ".join(b["covers"])) if b["covers"] else "") for b in p["bench"])
     rows = [(muted("Bench"), f"<span>{named}</span>"),

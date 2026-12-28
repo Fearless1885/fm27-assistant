@@ -5,6 +5,7 @@ import numpy as np
 
 import market
 import picker
+import rest as resting
 import ui
 from reader import parse_positions
 from ui import grid, head, link, muted, note, para
@@ -115,10 +116,10 @@ def plan(players, shape, fixtures, now, saved, matches=(), waiting=(), picked=()
     for n, f in enumerate(ahead):
         day = when(f["date"])
         state = {name: b.at(day) for name, b in body.items()}
-        as_is = [_as_of(p, *state[p["name"]]) for p in pool if eligible(p, f)]
+        as_is = [_as_of(resting.on_day(p, day), *state[p["name"]]) for p in pool if eligible(p, f)]
         if len(as_is) < len(shape):
             break
-        by = {p["name"]: _as_of(p, *state[p["name"]]) for p in fit_to_play if eligible(p, f)}
+        by = {p["name"]: _as_of(resting.on_day(p, day), *state[p["name"]]) for p in fit_to_play if eligible(p, f)}
         full = picker.pick_xi([p if body[p["name"]].stuck else p | {"con": 1.} for p in as_is], shape)
         told = (chosen or {}).get(f["date"]) or (first if n == 0 else None)
         if told and all(name in by for _, name in told):
@@ -137,8 +138,11 @@ def plan(players, shape, fixtures, now, saved, matches=(), waiting=(), picked=()
         def replaces(p):
             q = lambda x, s: market.quality(x, next(iter(parse_positions(s))))
             return [(s, x) for s, x, _ in xi if s != "GK" and x["name"] not in off and picker.fit(p, s) >= .9 and q(p, s) >= q(x, s) - CLOSE]
-        off, minutes = set(), []
-        rusty = [p for p in as_is if p["name"] not in names and p["name"] not in surplus and state[p["name"]][1] < RUSTY and fit(p["name"]) >= .85]
+        minutes = [m | {"sharp": state[m["on"]][1]} for m in resting.early([(s, p) for s, p, _ in xi], [p for p in as_is if p["name"] not in surplus])]
+        off, coming = {m["off"] for m in minutes}, {m["on"] for m in minutes}
+        for name in coming:
+            came_on[name] = came_on.get(name, 0) + 1
+        rusty = [p for p in as_is if p["name"] not in names | coming and not resting.needs(p) and p["name"] not in surplus and state[p["name"]][1] < RUSTY and fit(p["name"]) >= .85]
         for p in sorted(rusty, key=lambda p: (came_on.get(p["name"], 0), -picker.best_role(p, shape)[1])):
             spots = replaces(p) if len(minutes) < 3 else []
             if spots:

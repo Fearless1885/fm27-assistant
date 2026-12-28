@@ -2,6 +2,7 @@
 from statistics import mean
 
 import picker
+import rest as resting
 import rotation
 import ui
 from reader import parse_positions
@@ -117,7 +118,7 @@ def yours(names, first, slots, by, matches, who):
     rows = []
     for i in changed:
         new, old = by[names[i]], by[first[i]]
-        warn = " Too tired to last the match." if new.get("attrs") and new["condition"] < rotation.WORN * 1e4 else ""
+        warn = " Too tired to last the match." if new.get("attrs") and new["condition"] < rotation.WORN * 1e4 else f" {new['name'].split()[-1]} {resting.tires(new)}, so plan to make a change after an hour." if resting.tires(new) else ""
         rows.append((f"<span>{who(new['name'])} for {who(old['name'])}, {slots[i]}<br>{muted(reason(new, old, slots[i], matches) + warn)}</span>",
                      badge(picker.value(new, slots[i]) - picker.value(old, slots[i])), link("Undo", f"undo:{i}")))
     return [head("Your changes", verdict(strength(names, slots, by) - strength(first, slots, by))), grid(rows, None, (1, 2), (None, 50, 40)),

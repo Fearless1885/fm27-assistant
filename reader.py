@@ -27,7 +27,7 @@ HEADERS = {
 }
 REQUIRED = ("player", "position", "ability")
 ICONS = ("con", "shp", "fatigue", "mor", "mor2")
-BADGES = ("Inj", "Yth", "Loa", "Lst", "FtT", "Sus", "Int", "Wnt", "Unh", "Ill", "Trn", "Cup", "Ine", "Bid", "Lmp")
+BADGES = ("Inj", "Yth", "Loa", "Lst", "FtT", "Sus", "Int", "Wnt", "Unh", "Ill", "Trn", "Cup", "Ine", "Bid", "Lmp", "Rst")
 
 
 class ReadError(Exception):

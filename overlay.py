@@ -28,6 +28,7 @@ import market
 import picker
 import reader
 import report
+import rest as resting
 import rotation
 import saves
 import scorecard
@@ -43,6 +44,7 @@ import ui
 import update
 import versus
 import youth
+from match import same_player
 from store import DATA, Store
 from ui import grid, head, items, lead, link, muted, note, para
 
@@ -982,6 +984,11 @@ class Overlay(QWidget):
             self.show_position(rest)
         elif kind == "player":
             self.show_card(int(rest))
+        elif kind in ("rest", "rested"):
+            p = next(p for p in self.players if p.get("uid") == int(rest))
+            self.set_rest([p["name"]] if kind == "rest" else [], [p["name"]] if kind == "rested" else [])
+            p = self.person(int(rest))
+            self.say(f"{p['name']} is marked as needing rest until {p['rest_until']}." if kind == "rest" else f"{p['name']} can start again.")
         elif kind == "tactic":
             self.style_at = rest
             self.show_team(self.spot)
@@ -1098,6 +1105,32 @@ class Overlay(QWidget):
         self.choosing = False
         self.draw_card()
         self.card.verticalScrollBar().setValue(0)
+
+    def set_rest(self, tired, fresh=()):
+        """Mark players as needing a rest, or as rested. Names. -> whether anything changed"""
+        now, marks, did = self.clock_date or self.game_date, self.store.marks(), False
+        for p in self.store.latest_save()[2]:
+            marked = marks.get(p["uid"], {}).get("status") == "rest"
+            if p["name"] in tired:
+                self.store.mark(p["uid"], "rest", {"name": p["name"], "since": now, "until": dated(when(now) + timedelta(days=resting.FOR))})
+            elif p["name"] in fresh and marked:
+                self.store.mark(p["uid"], None)
+            else:
+                continue
+            did = True
+        if did:
+            self.load_latest()
+            self.refresh_today()
+            self.draw_card()
+        return did
+
+    def read_tags(self, words):
+        """Take FM27's own Rst tags from a scan of its squad list. -> what to tell the user, or ''"""
+        tired, fresh = resting.tagged(words, [p["name"] for p in self.players if p.get("attrs")])
+        if not tired and not fresh:
+            return ""
+        self.set_rest(tired, fresh)
+        return f"FM27 says {report.names(sorted(tired))} need{'s' if len(tired) == 1 else ''} rest, so the team and substitutes now allow for it." if tired else "Nobody on this list is tagged as needing rest."
 
     def versus(self, what):
         """A step in a comparison. what: pick (choose who with), at.CODE (the position), or a player"""
@@ -1316,10 +1349,17 @@ class Overlay(QWidget):
                 self.reload()
                 self.say("Saved your tactic. The report and the tactic check now take it into account.")
                 return
+            told = self.read_tags(data["words"])
+            if told:
+                self.say(told)
+                return
             what = f"{kind} screen" if kind != "other" else "screen"
             self.say(f"Saved this {what} to your data. For team advice, scan the Squad list.")
             return
         self.store.add_scan(img, "squad", data["game_date"], build, data["players"])
+        if any(p["badge"] for p in data["players"]):
+            tags = {p["name"]: next((q["badge"] == "Rst" for q in data["players"] if same_player(q["name"], p["name"]) or q["name"] == p["name"]), None) for p in self.store.latest_save()[2]}
+            self.set_rest([n for n, t in tags.items() if t], [n for n, t in tags.items() if t is False])
         self.load_latest()
         msg = f"Read {len(data['players'])} players."
         if data["warnings"]:
@@ -1434,6 +1474,8 @@ class Overlay(QWidget):
     def load_latest(self):
         self.changes, self.rotation = [], []
         self.scan_id, self.game_date, self.players = self.store.squad()
+        if self.game_date:
+            resting.apply(self.players, self.store.marks(), self.clock_date or self.game_date)
         self.uids = {p["name"]: p["uid"] for p in self.players if p.get("uid")}
         if not self.players:
             self.team.hide()
@@ -1762,6 +1804,10 @@ class Overlay(QWidget):
         if not a["shape_read"]:
             out.append(note("Could not read your formation, so this assumes 4-2-3-1."))
         out += yours + choose
+        p = by[x["name"]]
+        if p.get("uid") and p.get("attrs") and p.get("senior"):
+            out.append("<p>" + (muted(f"{x['name'].split()[-1]} {resting.tires(p)}. ") if resting.tires(p) else "")
+                       + (link("Rested now", f"rested:{p['uid']}") if p.get("rest_until") else link(f"Mark {x['name'].split()[-1]} as needing rest", f"rest:{p['uid']}")) + "</p>")
         if x["notes"]:
             out.append(para((x["name"] + ":", ", ".join(x["notes"]) + ".")))
         if self.changes:
