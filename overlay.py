@@ -22,6 +22,7 @@ import capture
 import coach
 import contracts
 import formation
+import live
 import market
 import picker
 import reader
@@ -49,6 +50,7 @@ cv2.setNumThreads(1)  # only small jobs here, not worth waking every core for
 CALM, ALERT = 8000, 3000  # how often to look at FM27, in ms: normally, and while a match report is due
 WIDTHS = {7: (0, 42, 62, 58, 82, 56, 62), 5: (0, 125, 62, 72, 62)}  # squad columns, from a save and from a scan. 0: whatever room is left
 GROUPS = {"All": None, "GK": {"GK"}, "Def": {"DR", "DC", "DL", "WBR", "WBL"}, "Mid": {"DM", "MR", "MC", "ML"}, "Att": {"AMR", "AMC", "AML", "STC"}}
+LIVE, GONE = 12, 75  # seconds between full looks at a match being played, and without a clock on screen before it counts as over
 REST = 20  # seconds to leave the game alone after a big score that wasn't the finished match
 
 
@@ -120,6 +122,7 @@ class Overlay(QWidget):
         self.looking, self.wide = False, None
         self.due, self.banner, self.banner_read, self.tries = None, None, None, {}  # a match we have no report for yet
         self.rest_until, self.build_before = 0, None
+        self.live, self.live_at, self.live_seen_at, self.bar_seen, self.searches, self.tips, self.on_match = None, 0, 0, None, 0, [], False  # the match being played, as last read
         self.season, self.measure, self.friendlies = False, "position", False  # the season page, in place of the report
         self.young, self.youth, self.youth_since = {}, [], None  # {uid: facts}, and the advice on them
         self.deals, self.pay = [], {}  # contract advice, and what similar players earn (kept until the next import)
@@ -288,6 +291,8 @@ class Overlay(QWidget):
                       "planner": stack(fresh, self.pitch, self.options), "contracts": self.contracts, "squad": stack(shown, filters, tools, self.young_page, self.table)}
         for key, name in (("next", "Next match"), ("report", "Report"), ("training", "Training"), ("planner", "Planner"), ("contracts", "Contracts"), ("squad", "Squad")):
             self.tabs.addTab(self.pages[key], name)
+        self.live_box = QLabel(objectName="live", wordWrap=True, visible=False, textFormat=Qt.RichText)
+        box.addWidget(self.live_box)
         self.body = QBoxLayout(QBoxLayout.TopToBottom)
         self.body.setSpacing(10)
         self.body.addWidget(self.tabs, 3)
@@ -377,6 +382,9 @@ class Overlay(QWidget):
             self.setGeometry(room.x() + (room.width() - w) // 2, room.y() + 8, w, h)
 
     def fill_strip(self):
+        if self.live:
+            self.slim.fill(*live.title(self.live), [t | {"key": "", "go": "go:next"} for t in self.tips] or [{"key": "", "title": "No change needed yet", "why": "", "go": "go:next", "colour": ui.MUTED}])
+            return
         coming, now = self.coming() if self.store.save_detail() else [], self.clock_date or self.game_date
         names = [p["name"] for p in (*self.players, *self.young.values())] + [t["name"] for n in self.plan for t in n["signings"] + n["loans"]]
         items = []
@@ -557,15 +565,15 @@ class Overlay(QWidget):
     def look(self):
         if self.looking or not self.options_set["clock"] or not self.players:
             return
-        self.looking, due = True, bool(self.due)
+        self.looking, due, playing = True, bool(self.due), bool(self.options_set["live"] and self.today_match())
 
         def grab():
             try:
                 part = .22 if due else .045
                 img = capture.grab(part)[0]
             except capture.CaptureError:  # FM27 is closed or minimised
-                return None, None
-            return reader.clock(img, part), reader.banner(img, part) if due else None
+                return None, None, None
+            return reader.clock(img, part), reader.banner(img, part) if due else None, live.bar(img, part) if playing else None
         self.start(grab, self.looked, self.look_failed)
 
     def look_failed(self, _msg):
@@ -573,8 +581,10 @@ class Overlay(QWidget):
 
     def looked(self, seen):
         """Read something only once it has changed and then stayed still: the date, or the score if a match report is due."""
-        strip, banner = seen
+        strip, banner, score = seen
         self.looking = False
+        if self.watch_match(score):
+            return
         same = lambda a, b: a is not None and b is not None and a.shape == b.shape and np.count_nonzero(cv2.absdiff(a, b) > 60) < 15
         still, self.strip = same(strip, self.strip), strip
         paused, self.banner = same(banner, self.banner), banner
@@ -595,6 +605,62 @@ class Overlay(QWidget):
                 img, build = capture.grab()
                 return img, build, TEXT.ask("read_other", img)
             self.start(read, self.match_seen, self.look_failed)
+
+    # the match being played
+    def today_match(self):
+        """The match to be played on the day FM27 shows, if there is one."""
+        f = self.due or next(iter(self.coming()), None)
+        return f if f and when(f["date"]) <= when(self.clock_date or self.game_date) else None
+
+    def watch_match(self, score):
+        """Follow the clock and score while a match is on. -> True if that is what this look was for"""
+        now = monotonic()
+        if self.live and now - self.live_seen_at > GONE:
+            self.end_live()
+        if score is None or not self.today_match():
+            return False
+        if self.bar_seen is not None and self.bar_seen.shape == score.shape and np.count_nonzero(cv2.absdiff(self.bar_seen, score) > 60) < 15:
+            if self.on_match:  # paused
+                self.live_seen_at = now
+            return self.on_match
+        if self.live and now < self.live_at:
+            return True
+        self.bar_seen = score
+        self.looking = True
+        self.unload.start()
+        search = self.searches < 6
+
+        def read():
+            if not TEXT.ask("read_bar", score):
+                return None
+            return TEXT.ask("read_live", capture.grab()[0], search)
+        self.start(read, self.live_read, self.look_failed)
+        return True
+
+    def live_read(self, now):
+        self.looking, self.on_match = False, bool(now)
+        f = self.today_match()
+        if not now or not f:
+            return
+        self.live_at, self.live_seen_at, before = monotonic() + LIVE, monotonic(), self.live
+        self.searches = 6 if now["stats"] else self.searches + bool(now["squad"])
+        now = live.keep(now, before)
+        self.live, was = now, [t["title"] for t in self.tips]
+        if hasattr(self, "clock_timer"):
+            self.clock_timer.setInterval(ALERT)
+        self.tips = live.advise(now, f["home"], [*self.players, *self.young.values()])
+        self.live_box.setText(live.section(now, self.tips))
+        self.live_box.show()
+        if self.compact:
+            self.fill_strip()
+        if self.tips and self.tips[0]["title"] not in was:
+            self.say(f"{now['minute']}': {self.tips[0]['title']}. {self.tips[0]['why']}")
+
+    def end_live(self):
+        self.live, self.bar_seen, self.searches, self.tips, self.on_match = None, None, 0, [], False
+        self.live_box.hide()
+        if self.compact:
+            self.fill_strip()
 
     def match_seen(self, result):
         """A page with a big score was open while a report was due. Use it only if it is that match, and finished."""
@@ -1433,6 +1499,8 @@ class Overlay(QWidget):
             self.advice = picker.advise(list(self.on_day.values()), self.game_date, None, self.store.matches(), self.barred()) | {"changes": self.advice["changes"]}
             self.rotation = self.plan_ahead(self.advice["lineup"])
         self.changes, lineup = coach.swaps(list(self.on_day.values()), self.advice), self.advice["lineup"]
+        if self.live and not self.today_match():
+            self.end_live()
         same, self.trials_for, self.plans = self.trials_for, (self.scan_id, [x["slot"] for x in lineup]), {}
         self.keep_trials(self.trials if same == self.trials_for else {})
         if self.draft and not all(p.get("attrs") for p in self.players):

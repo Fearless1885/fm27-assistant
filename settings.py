@@ -11,7 +11,7 @@ import formation
 from ui import THEMES
 
 DEFAULTS = {"theme": "dark", "text": 1.0, "opacity": 1.0, "budget": None, "wage_room": None, "min_age": 17, "max_age": 36, "loans": True, "on_top": True,
-            "clock": True, "place": None, "strip": False, "strip_place": None,
+            "clock": True, "live": True, "place": None, "strip": False, "strip_place": None,
             "columns": {}, "columns_locked": False, "formation": None}
 SIZES = {"Small": .9, "Normal": 1.0, "Large": 1.12, "Extra large": 1.25}
 
@@ -23,7 +23,7 @@ def _valid(k, v):
     if k == "columns":
         return isinstance(v, dict) and all(isinstance(w, list) and len(w) == int(n) and all(type(x) is int and 0 <= x <= 2000 for x in w)
                                            for n, w in v.items() if n.isdigit()) and all(n.isdigit() for n in v)
-    if k in ("loans", "on_top", "clock", "columns_locked", "strip"):
+    if k in ("loans", "on_top", "clock", "live", "columns_locked", "strip"):
         return isinstance(v, bool)
     if k == "formation":
         return v is None or isinstance(v, dict) and set(v) == {"career", "shape"} and isinstance(v["career"], str) and formation.valid(v["shape"])
@@ -92,7 +92,9 @@ class Window(QDialog):
         self.on_top = QCheckBox("Keep on top of other windows", checked=values["on_top"])
         self.clock = QCheckBox("Follow FM27's date between saves", checked=values["clock"])
         self.clock.setToolTip("Reads only the clock in FM27's top bar, so the next opponent moves on as soon as a match has passed")
-        for label, w in (("Colours", self.theme), ("Text size", self.text), ("Opacity", self.opacity), ("Window", self.on_top), ("", self.clock), ("Transfer budget", self.budget),
+        self.live = QCheckBox("Suggest changes during matches", checked=values["live"])
+        self.live.setToolTip("Reads the clock, score and squad strip on FM27's match screen every few seconds while you play")
+        for label, w in (("Colours", self.theme), ("Text size", self.text), ("Opacity", self.opacity), ("Window", self.on_top), ("", self.clock), ("", self.live), ("Transfer budget", self.budget),
                          ("Spare wages a week", self.wage_room), ("Ages to sign", ages), ("", self.loans)):
             form.addRow(label, w)
         self.app = QLabel(f"Assistant {version}")
@@ -128,7 +130,7 @@ class Window(QDialog):
         low, high = sorted((self.min_age.value(), self.max_age.value()))
         return {"theme": self.theme.currentText().lower(), "text": SIZES[self.text.currentText()], "opacity": self.opacity.value() / 100, "budget": money(self.budget),
                 "wage_room": money(self.wage_room), "min_age": low, "max_age": high, "loans": self.loans.isChecked(),
-                "on_top": self.on_top.isChecked(), "clock": self.clock.isChecked()}
+                "on_top": self.on_top.isChecked(), "clock": self.clock.isChecked(), "live": self.live.isChecked()}
 
     def accept(self):
         self.saved.emit(self.values())

@@ -58,6 +58,8 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Tactic check:** press Tactic check on the Next match page to see which styles of play and team instructions suit your players, compared with the best at every other club in your league (`tactic.py`). It reads your style and mentality from the save. Scan the tactics screen to compare your instructions too. FM27 itself is never changed.
 
+**During a match:** the assistant reads the clock, the score and the Squad strip on FM27's match screen every few seconds, and suggests changes: who is tiring or playing badly and who to bring on, when to chase a goal or protect a lead, and what the match stats say (`live.py`). Keep the Squad strip along the bottom of FM27 open. It only looks at pictures of the game's window, never changes anything, and can be switched off in Settings.
+
 **Season trends:** press Season trends on the Report page for league position, results, performance and player form over the season (`trends.py`). A change is only called up or down after six matches, and when it is bigger than your matches usually vary by.
 
 **Youth watch:** press Youth watch on the Squad page for every player of 21 and under at the club or out on loan: how they compare with others the same age at your league rivals, how they are developing, and whether to play, loan, keep or release them (`youth.py`). Hidden potential is never used.

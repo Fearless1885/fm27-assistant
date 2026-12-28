@@ -81,6 +81,7 @@ QHeaderView::up-arrow {{ image: url({up}); width: 9px; height: 9px; subcontrol-p
 QHeaderView::down-arrow {{ image: url({down}); width: 9px; height: 9px; subcontrol-position: center right; right: 4px; }}
 #settings {{ background: {BACK}; }}
 #card {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 10px; padding: 8px; }}
+#live {{ background: {PANEL}; border: 1px solid {ACCENT}; border-radius: 8px; padding: 8px 10px; }}
 #against {{ font: 13pt {HEAD}; padding: 6px 2px 4px 2px; }}
 QComboBox, QSpinBox, QLineEdit {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 6px; padding: 5px 8px; min-width: 60px; }}
 QLineEdit:focus {{ border-color: {ACCENT}; }}

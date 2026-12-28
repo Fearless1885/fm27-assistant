@@ -470,6 +470,17 @@ def _weekday_agrees(text):
         return False
 
 
+def read_live(img, search=False):
+    """The match being played, if there is one."""
+    import live
+    return live.read(img, search)
+
+
+def read_bar(strip):
+    import live
+    return live.read_bar(strip)
+
+
 def read_other(img):
     """Any other screen: work out what it is and keep all its text, for structured reading later."""
     H, W = img.shape[:2]
