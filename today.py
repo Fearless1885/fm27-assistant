@@ -13,7 +13,7 @@ WAIT = 30  # in-game days before trying again after a refusal. A rough guess: th
 REFUSED = {"contract": "Rejected your contract", "club": "His club said no"}
 
 
-def advice(changes, opponent, sessions, notes, plan, marks, retry=(), deals=(), ahead=()):
+def advice(changes, opponent, sessions, notes, plan, marks, retry=(), deals=(), ahead=(), young=()):
     """Everything worth doing, most urgent first. -> [{key, kind, title, why, go, colour}]
     Keys for match advice name the match, so marking one only hides it for that match."""
     out, game = [], (opponent or {}).get("date", "")
@@ -40,6 +40,8 @@ def advice(changes, opponent, sessions, notes, plan, marks, retry=(), deals=(), 
         add(f"note|{title}", "Fitness" if "minutes" in n else "Training", title, why, "go:training", ui.FAIR)
     for d in [d for d in deals if d["group"] == "now" and not d["urgent"]][:1]:
         add(f"deal|{d['uid']}", "Contracts", f"Open contract talks with {d['name']}", d["text"], "go:contracts", ui.FAIR)
+    for r in [r for r in young if r["pro"] or r["group"] == "ready"][:1]:
+        add(f"youth|{r['uid']}|{r['group']}", "Youth", f"Keep hold of {r['name']}" if r["pro"] else f"Give {r['name']} a chance", f"{r['age']}, {picker.SLOT[r['code']]}. {r['text']}", "go:youth", ui.FAIR if r["pro"] else ui.LINE)
     for uid, m in list(retry)[:2]:
         slot = next((n["slot"] for n in plan for t in n["signings"] + n["loans"] if t["uid"] == uid), None)
         add(f"retry|{uid}|{m['until']}", "Signings", f"Try {m['name']} again", f"{REFUSED[m['status']]} on {m['since']}. Your reminder was for {m['until']}.",

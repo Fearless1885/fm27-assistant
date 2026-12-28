@@ -56,6 +56,8 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Season trends:** press Season trends on the Report page for league position, results, performance and player form over the season (`trends.py`). A change is only called up or down after six matches, and when it is bigger than your matches usually vary by.
 
+**Youth watch:** press Youth watch on the Squad page for every player of 21 and under at the club or out on loan: how they compare with others the same age at your league rivals, how they are developing, and whether to play, loan, keep or release them (`youth.py`). Hidden potential is never used.
+
 **Contracts:** who to renew, sell or let go, from rating against the league, age, wage, value and dates (`contracts.py`). “Rejected” hides a player for about four weeks, “Not keeping” moves him to his own list. Offers are based on what similar players at league rivals earn. Hidden potential is never used.
 
 **Badges:** match ratings are solid green from 8.0, tinted green from 7.3, amber at 6.4 or less and red at 6.0 or less. Player ratings use the same scale against your league's average for the position (+1, +0.3, -0.3, -1).

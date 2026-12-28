@@ -11,7 +11,7 @@ import json
 import sys
 import warnings
 from collections import Counter
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 import fmsave
@@ -158,6 +158,48 @@ def market(s, everyone, club_uid, team, league_comp, hurt, limits):
             "rivals": [facts(p) | {"team": p.team_id, "wage": p.contract.wage if p.contract and not p.on_loan else None} for p in everyone if p.team_id in rivals and p.attributes and p.positions]}
 
 
+def facts_of(p):
+    return {"uid": p.uid, "name": p.name, "age": p.age, "position": ", ".join(POS[x] for x in p.natural_positions + p.accomplished_positions if x in POS),
+            "familiarity": {k.upper(): v for k, v in dataclasses.asdict(p.positions).items()},
+            "attrs": {k: v for k, v in dataclasses.asdict(p.attributes).items() if k not in HIDDEN}}
+
+
+def youth(s, everyone, club, league_comp, hurt, folder):
+    """Our own players of 21 or under in every squad and out on loan, others of that age at rival clubs, and how ours were rated a while ago."""
+    today = s.info.game_date
+    known = [p for p in everyone if p.age and p.age <= 21 and p.attributes and p.positions and p.natural_positions]
+    ours = [p for p in known if (p.club_uid == club.club_uid and not p.on_loan) or (p.on_loan and p.loan_parent_club_uid == club.club_uid)]
+    rivals = {c for f in s.fixtures() if f.competition_id == league_comp for c in (f.home_club_uid, f.away_club_uid)} - {club.club_uid}
+    ids, played = {p.uid for p in ours}, {}
+    start = today.replace(month=7, day=1, year=today.year - (today.month < 7))
+    for m in s.player_match_stats():
+        if m.player_uid in ids and m.has_stats and m.minutes and m.date >= start:
+            played.setdefault(m.player_uid, []).append((m.minutes, m.rating))
+    before, since = {}, None
+    names = [f.name for f in dataclasses.fields(type(ours[0].attributes))] if ours else []
+    for f in sorted(folder.glob("*.json.gz")) if folder else ():  # the oldest import that is at least three weeks and at most four months back
+        try:
+            if 21 <= (today - date.fromisoformat(f.name[:10])).days <= 120:
+                with gzip.open(f, "rt", encoding="utf-8") as g:
+                    old = json.load(g)["players"]
+                before = {p["uid"]: {k: v for k, v in zip(names, p["attrs"]) if k not in HIDDEN} for p in old if p["uid"] in ids and len(p["attrs"] or ()) == len(names)}
+                since = day(date.fromisoformat(f.name[:10]))
+                break
+        except (OSError, ValueError, KeyError, EOFError):
+            continue
+    out = []
+    for p in ours:
+        c, games = p.contract, played.get(p.uid, [])
+        rated = [r for _, r in games if r]
+        out.append(facts_of(p) | {
+            "squad": p.team_slot if not p.on_loan else None, "away": (p.club_short_name or p.club_name) if p.on_loan else None, "back": day(p.loan_end) if p.on_loan and p.loan_end else None,
+            "condition": p.raw_condition, "sharpness": p.raw_match_sharpness, "morale": p.raw_morale, "hurt": hurt.get(p.uid), "deal": deal(p),
+            "wage": c.wage if c else None, "expires": f"{c.end:%d/%m/%Y}" if c and c.end else "", "terms": c.kind.label.name if c and c.kind else "",
+            "apps": len(games), "minutes": sum(m for m, _ in games), "rated": round(sum(rated) / len(rated), 2) if rated else None})
+    return {"players": out, "since": since, "before": before,
+            "peers": [{k: v for k, v in facts_of(p).items() if k not in ("uid", "name")} for p in known if p.club_uid in rivals]}
+
+
 def values(record):
     return [getattr(record, f.name) for f in dataclasses.fields(record)] if record else None
 
@@ -277,7 +319,13 @@ def export(path, limits):
                "tactic": {"formation": tactic.name.split(" - ")[0], "mentality": tactic.mentality.label.name.replace("_", " ").capitalize(),
                           "instructions": {}} if tactic else None,
                "players": players, "matches": matches, "fixtures": [f for _, f in sorted(coming, key=lambda t: t[0])[:8]], "training": weeks, "standing": standing}
-        yield {"market": try_market(s, everyone, club.club_uid, team, main_comp, long_term, limits)}
+        found = try_market(s, everyone, club.club_uid, team, main_comp, long_term, limits)
+        if found:
+            try:
+                found["youth"] = youth(s, everyone, club, main_comp, hurt, limits.get("snapshots"))
+            except Exception:  # worth having, but not worth losing the rest for
+                PROBLEMS.add("youth squads")
+        yield {"market": found}
         snapshot = {"game_date": today.isoformat(), "build": s.info.build,
                     "players": [{"uid": p.uid, "name": p.name, "age": p.age, "height": p.height_cm, "club": p.club_uid,
                                  "team": p.team_id, "ca": p.ability.current if p.ability else None,
@@ -298,7 +346,7 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     gc.set_threshold(200_000, 20, 50)  # millions of small records: looking for unused ones too often is a tenth of the run
     try:
-        parts = export(sys.argv[1], json.loads(sys.argv[3]) if len(sys.argv) > 3 else {})
+        parts = export(sys.argv[1], (json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}) | {"snapshots": Path(sys.argv[2])})
         for _ in range(2):
             print(json.dumps(next(parts) | {"problems": sorted(PROBLEMS)}, ensure_ascii=False), flush=True)
         snap = next(parts)
