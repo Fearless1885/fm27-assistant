@@ -135,18 +135,3 @@ def league_attributes(rivals):
         for c in parse_positions(r["position"]) & picker.WEIGHTS.keys():
             out.setdefault(c, []).append(r["attrs"])
     return {c: {a: mean(x[a] for x in v) for a in v[0]} for c, v in out.items() if len(v) >= 10}
-
-
-def pick(p, slot, players, chosen, levels, matches, tried=False):
-    """Why a player was picked in a position, and who else could play there."""
-    code = next(iter(parse_positions(slot)))
-    score = lambda q: picker.role_rating(q, code) * picker.familiar(q, code) if q.get("attrs") else picker.rating(q)
-    others = sorted((q for q in players if q["name"] not in chosen and picker.available(q) and picker.fit(q, slot) >= .85), key=lambda q: -picker.value(q, slot))[:3]
-    average = f"League average {levels[code]:.1f}. " if levels and code in levels and p.get("attrs") else ""
-    who = lambda q: f"<b>{ui.link(q['name'], 'player:' + str(q['uid']), ui.TEXT)}</b>" if q.get("uid") else f"<b>{ui.esc(q['name'])}</b>"
-    form = {q["name"]: [r["rating"] for m in matches[:5] for r in m["ratings"] if r["name"] == q["name"]] for q in (p, *others)}
-    fit = lambda q: f"{q['condition'] // 100}% / {q['sharpness'] // 100}%" if q.get("attrs") else ""
-    return [head(slot, average + ("Your pick." if tried else "Best overall for role, fitness and form.")),
-            grid([(who(q), ui.pill(f"{score(q):.1f}", ui.level_grade(score(q), (levels or {}).get(code) if q.get("attrs") else None)),
-                   ui.rated(mean(form[q["name"]])) if form[q["name"]] else "–", fit(q), "" if q is p else ui.link("Try", f"try:{q['name']}")) for q in (p, *others)],
-                 ("Your pick, then the others" if tried else "Picked first, then the alternatives", "Rating", "Form", "Fit / sharp", ""), (1, 2, 3, 4), (None, 50, 45, 85, 30))]

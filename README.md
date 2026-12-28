@@ -62,7 +62,7 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Badges:** match ratings are solid green from 8.0, tinted green from 7.3, amber at 6.4 or less and red at 6.0 or less. Player ratings use the same scale against your league's average for the position (+1, +0.3, -0.3, -1).
 
-**Try a player:** on Next match, click a position, then “Try” beside another player. Nothing in FM27 changes.
+**Swap checker:** on Next match, choose one of the next three matches, click a position, then “Try” beside another player. Each change shows what it does to the team and why, using the fitness expected on the day (`swap.py`). Teams you change for one match count towards tiredness in the next. Nothing in FM27 changes.
 
 **Settings (gear icon):** dark, midnight or light skin (previewed as you choose), text size, opacity, your own transfer and wage limits, ages to sign and loans. Saved in `data\settings.json`.
 

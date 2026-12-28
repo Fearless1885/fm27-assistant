@@ -79,7 +79,7 @@ def eligible(p, fixture):
 def _as_of(p, condition, sharp):
     """The player as the team picker sees him, with the fitness expected on the day."""
     band = lambda v, lo, hi: max(0., min(1., (v - lo) / (hi - lo)))
-    return p | {"con": max(.01, band(condition, .6, .9)), "shp": band(sharp, .5, 1)}
+    return p | {"con": max(.01, band(condition, .6, .9)), "shp": band(sharp, .5, 1), "condition": int(condition * 1e4), "sharpness": int(sharp * 1e4)}
 
 
 def _swap_slots(full, xi):
@@ -95,16 +95,18 @@ def _swap_slots(full, xi):
     return out
 
 
-def plan(players, shape, fixtures, now, saved, matches=(), waiting=(), picked=(), first=None, surplus=()):
-    """-> [{fixture, gap, rest: [{out, in, slot, fit}], worn: [{name, fit}], tired: how many, minutes: [{on, off, slot, sharp}]}]
+def plan(players, shape, fixtures, now, saved, matches=(), waiting=(), picked=(), first=None, surplus=(), chosen=None):
+    """-> [{fixture, gap, rest: [{out, in, slot, fit}], worn: [{name, fit}], tired: how many, minutes: [{on, off, slot, sharp}], xi, team}]
+    team: {name: the player as he should be that day}, for everyone who may play.
     now: the date in FM27. saved: the date of the save the fitness comes from. waiting: matches played since, whose teams we don't know, so
     picked (names) is assumed to have played them. first: the names already suggested for the next match, so both pages agree.
-    surplus: names you would rather sell, who need no minutes."""
-    pool = [p for p in players if p.get("attrs") and p.get("senior") and picker.available(p)]
+    surplus: names you would rather sell, who need no minutes. chosen: {date: [(slot, name)]}, teams the user has settled on"""
+    fit_to_play = [p for p in players if p.get("attrs") and picker.available(p) and p.get("condition") is not None and p.get("sharpness") is not None]
+    pool = [p for p in fit_to_play if p.get("senior")]  # youth players are followed too, as the user may pick them, but not suggested here
     ahead = [f for f in fixtures if when(f["date"]) >= when(now) and (when(f["date"]) - when(now)).days <= WITHIN and f not in waiting][:AHEAD]
-    if len(pool) < len(shape) or not ahead or any(p.get("condition") is None or p.get("sharpness") is None for p in pool):
+    if len(pool) < len(shape) or not ahead:
         return []
-    body = {p["name"]: Body(p, when(saved), matches) for p in pool}
+    body = {p["name"]: Body(p, when(saved), matches) for p in fit_to_play}
     for f in waiting:
         for name, b in body.items():
             b.play(when(f["date"]), 90 if name in picked else 0)
@@ -116,10 +118,11 @@ def plan(players, shape, fixtures, now, saved, matches=(), waiting=(), picked=()
         as_is = [_as_of(p, *state[p["name"]]) for p in pool if eligible(p, f)]
         if len(as_is) < len(shape):
             break
-        by = {p["name"]: p for p in as_is}
+        by = {p["name"]: _as_of(p, *state[p["name"]]) for p in fit_to_play if eligible(p, f)}
         full = picker.pick_xi([p if body[p["name"]].stuck else p | {"con": 1.} for p in as_is], shape)
-        if n == 0 and first and not waiting and all(name in by for _, name in first):
-            xi = [(s, by[name], picker.value(by[name], s)) for s, name in first]
+        told = (chosen or {}).get(f["date"]) or (first if n == 0 else None)
+        if told and all(name in by for _, name in told):
+            xi = [(s, by[name], picker.value(by[name], s)) for s, name in told]
         else:
             xi = picker.pick_xi(as_is, shape)
             if sum(v for *_, v in xi) - sum(picker.value(by[p["name"]], s) for s, p, _ in full) < .15:
@@ -146,7 +149,7 @@ def plan(players, shape, fixtures, now, saved, matches=(), waiting=(), picked=()
         on = {m["on"] for m in minutes}
         for name, b in body.items():
             b.play(day, (EARLY if name in off else 90) if name in names else LATE if name in on else 0)
-        out.append({"fixture": f, "gap": (day - last).days if last else None, "rest": rest, "worn": worn, "tired": tired, "minutes": minutes, "xi": [(s, p["name"]) for s, p, _ in xi]})
+        out.append({"fixture": f, "gap": (day - last).days if last else None, "rest": rest, "worn": worn, "tired": tired, "minutes": minutes, "xi": [(s, p["name"]) for s, p, _ in xi], "team": by})
         last = day
     return out
 
@@ -191,7 +194,7 @@ def section(plan, who, waiting=(), told=False):
     out = [head("Next matches", "who to rest, who needs minutes")]
     if waiting:
         them = names_of([f["opponent"] for f in waiting])
-        out.append(para(f"This assumes the team you had picked played {them}. The team on the pitch above still uses fitness from before that. Save in FM27 to bring both up to date."))
+        out.append(para(f"This assumes the team you had picked played {them}. Save in FM27 for their real fitness."))
     return out + [grid(cells, None, (), (None,))]
 
 
