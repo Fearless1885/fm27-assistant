@@ -7,11 +7,12 @@ from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QPushButton, QSlider, QSpinBox,
                                QVBoxLayout)
 
+import formation
 from ui import THEMES
 
 DEFAULTS = {"theme": "dark", "text": 1.0, "opacity": 1.0, "budget": None, "wage_room": None, "min_age": 17, "max_age": 36, "loans": True, "on_top": True,
             "clock": True, "place": None,
-            "columns": {}, "columns_locked": False}
+            "columns": {}, "columns_locked": False, "formation": None}
 SIZES = {"Small": .9, "Normal": 1.0, "Large": 1.12, "Extra large": 1.25}
 
 
@@ -24,6 +25,8 @@ def _valid(k, v):
                                            for n, w in v.items() if n.isdigit()) and all(n.isdigit() for n in v)
     if k in ("loans", "on_top", "clock", "columns_locked"):
         return isinstance(v, bool)
+    if k == "formation":
+        return v is None or isinstance(v, dict) and set(v) == {"career", "shape"} and isinstance(v["career"], str) and formation.valid(v["shape"])
     if k == "place":
         return v is None or isinstance(v, list) and len(v) == 4 and all(type(x) is int for x in v)
     return number(v) or v is None and k in ("budget", "wage_room")

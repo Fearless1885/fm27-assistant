@@ -364,10 +364,12 @@ class Badges(QStyledItemDelegate):
 class Pitch(QWidget):
     """The formation, one box per position. Click a box to see more about it."""
     chosen = Signal(str)
+    moved = Signal(str, str)  # a position dragged somewhere else: its key, and the new position's code
 
     def __init__(self):
         super().__init__()
         self.spots, self.selected, self.over = [], None, None
+        self.targets, self.held, self.at = None, None, None  # when building: where each may go {key: codes}, what is held, and the pointer
         self.setMouseTracking(True)
         self.setFixedHeight(330)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -377,21 +379,25 @@ class Pitch(QWidget):
         self._place([(n["code"], [n | {"key": n["slot"], "title": n["slot"], "tip": f"{n['slot']}: {n.get('starter_name') or 'nobody'}. Click for depth and signings", "edge": standing(n["rank"], n["of"]),
                                        "lines": [(f"{nth(n['rank'])} of {n['of']}", MUTED), cover(n)]}] * n["count"]) for n in plan], selected)
 
-    def show_team(self, team, selected):
-        """The suggested team. team: [{key, code, title, edge, lines}]"""
+    def show_team(self, team, selected, targets=None):
+        """The suggested team. team: [{key, code, title, edge, lines}]. targets: {key: codes it can be dragged to}, for building a formation"""
         groups = {}
         for x in team:
             groups.setdefault(x["code"], []).append(x)
-        self._place(list(groups.items()), selected)
+        self._place(list(groups.items()), selected, targets)
 
-    def _place(self, groups, selected):
-        self.spots, self.selected, self.over = [], selected, None
-        rows = sorted({ROW[c] for c, _ in groups})
+    def _place(self, groups, selected, targets=None):
+        self.spots, self.selected, self.over, self.targets, self.held, self.at = [], selected, None, targets, None, None
+        rows = list(range(7)) if targets is not None else sorted({ROW[c] for c, _ in groups})
+        full = {ROW[c] for c, boxes in groups if len(boxes) >= 3} & {ROW[c] for c, _ in groups if SPOT[c] != .5}  # five across: close up
         self.setFixedHeight(max(330, round(55 * (len(rows) - 1) / .83)))  # room for formations with many lines
         for code, boxes in groups:
             x, y = SPOT[code], .915 - .83 * rows.index(ROW[code]) / max(len(rows) - 1, 1)
+            gap = .235
+            if ROW[code] in full:
+                x, gap = .5 + (x - .5) * 1.05, .19
             for i, n in enumerate(boxes):
-                self.spots.append((x + (i - (len(boxes) - 1) / 2) * .235, y, n))
+                self.spots.append((x + (i - (len(boxes) - 1) / 2) * gap, y, n))
         self.update()
 
     def _box(self, x, y):
@@ -414,8 +420,18 @@ class Pitch(QWidget):
         for y, small in ((7, 7), (h - 53, h - 25)):
             q.drawRect(QRectF(w * .27, y, w * .46, 46))
             q.drawRect(QRectF(w * .39, small, w * .22, 18))
-        for x, y, n in self.spots:
+        if self.at:
+            q.setFont(QFont("Segoe UI Variable Text", round(8 * min(SCALE, 1.1))))
+            aim = self._aim()
+            for code in self.targets[self.held["key"]]:
+                r = self._box(SPOT[code], .915 - .83 * ROW[code] / 6)
+                q.setPen(QPen(QColor(ACCENT if code == aim else MUTED), 2 if code == aim else 1, Qt.DashLine))
+                q.setBrush(Qt.NoBrush)
+                q.drawRoundedRect(r, 7, 7)
+        for x, y, n in sorted(self.spots, key=lambda s: s[2] is self.held):
             r = self._box(x, y)
+            if n is self.held and self.at:
+                r.moveCenter(self.at)
             on, over = n["key"] == self.selected, n is self.over
             q.setPen(QPen(QColor(ACCENT if on or over else LINE), 1.6 if on else 1))
             q.setBrush(QColor(SOFT if on else RAISED if over else PANEL))
@@ -441,7 +457,31 @@ class Pitch(QWidget):
     def _at(self, point):
         return next((n for x, y, n in self.spots[::-1] if self._box(x, y).contains(QPointF(point))), None)
 
+    def _aim(self):
+        """The position nearest to where a box is being dragged, or None if it is nowhere near one."""
+        def far(c):
+            x, y = SPOT[c] * self.width(), (.915 - .83 * ROW[c] / 6) * self.height()
+            return max(0, abs(self.at.x() - x) - (.2 * self.width() if SPOT[c] == .5 else 0)) + abs(self.at.y() - y)
+        best = min(SPOT, key=far)  # dropped on a position that is taken, it goes back where it came from
+        return best if far(best) < 60 and best in self.targets[self.held["key"]] else None
+
+    def mouseReleaseEvent(self, e):
+        held, code = self.held, self._aim() if self.at else None
+        dragged, self.held, self.at = self.at, None, None
+        self.update()
+        if held and code:
+            self.moved.emit(held["key"], code)
+        elif held and not dragged:
+            self.chosen.emit(held["key"])
+        e.accept()
+
     def mouseMoveEvent(self, e):
+        if self.held:
+            if self.at or (e.position() - self.start).manhattanLength() > 8:
+                self.at = e.position() if self.targets[self.held["key"]] else None
+                self.update()
+            e.accept()
+            return
         n = self._at(e.position())
         if n is not self.over:
             self.over = n
@@ -462,6 +502,8 @@ class Pitch(QWidget):
 
     def mousePressEvent(self, e):
         n = self._at(e.position())
-        if n:
+        if n and self.targets is not None:
+            self.held, self.start = n, e.position()  # wait and see whether this is a click or a drag
+        elif n:
             self.chosen.emit(n["key"])
         e.accept()  # don't start dragging the window

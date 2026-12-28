@@ -42,6 +42,7 @@ WEIGHTS = {
     "STC": dict(finishing=3, off_the_ball=3, composure=2.5, anticipation=2.5, acceleration=2.5, pace=2.5, first_touch=2,
                 heading=1.5, strength=1.5, technique=1.5, dribbling=1.5, decisions=1.5, jumping_reach=1)}
 
+CHOSEN = None  # a formation from the builder, used instead of the one picked in FM27
 LEARNED = None  # what train.py found, when it beats the weights above
 
 
@@ -181,6 +182,16 @@ def pick_xi(players, shape):
 
 
 def shape_from(players):
+    """The formation to work from. -> (shape, whether it is known rather than assumed)"""
+    return (list(CHOSEN), True) if CHOSEN else shape_saved(players)
+
+
+def started(players):
+    """The names picked to start in FM27, or none if the team couldn't be read in full."""
+    return {p["name"] for p in players if p["picked"] and not re.match(r"S\d", p["picked"])} if shape_saved(players)[1] else set()
+
+
+def shape_saved(players):
     """The formation you have picked now, or 4-2-3-1 if it couldn't be read in full."""
     got = [p["picked"] for p in players if p["picked"] and not re.match(r"S\d", p["picked"])]
     got.sort(key=lambda s: ORDER.index(s) if s in ORDER else 99)
@@ -226,14 +237,15 @@ def training_review(players, detail):
     return out
 
 
-def advise(players, game_date=None, previous=None, matches=()):
+def advise(players, game_date=None, previous=None, matches=(), barred=()):
+    """barred: names who may not play in the next match"""
     rated = form(matches)
     for p in players:
         p["form"] = rated.get(p["name"])
     shape, read_shape = shape_from(players)
-    xi = pick_xi(players, shape)
+    xi = pick_xi([p for p in players if p["name"] not in barred], shape)
     names = {p["name"] for _, p, _ in xi}
-    current = {p["name"]: p for p in players if p["picked"] in shape} if read_shape else {}
+    current = started(players)
     lineup = [{"slot": s, "name": p["name"], "score": v, "natural": fit(p, s) >= .9, "new": bool(current) and p["name"] not in current,
                "notes": _notes(p) + ([] if fit(p, s) >= .9 else [f"listed as {p['position']}"])} for s, p, v in xi]
     dropped = [n for n in current if n not in names]

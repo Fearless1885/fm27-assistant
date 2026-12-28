@@ -67,9 +67,11 @@ class Body:
             self.played.append((day, minutes))
 
 
-def _here(p, day):
-    """Is he still at the club that day? Trials, loans and contracts run out."""
-    d = p.get("deal") or {}
+def eligible(p, fixture):
+    """Is he still at the club that day, and allowed to play? Deals run out, and players on trial may only play friendlies."""
+    d, day = p.get("deal") or {}, when(fixture["date"])
+    if d.get("trial") and fixture.get("competition") != "Friendly":
+        return False
     ends = [e for e in (d.get("end"), d.get("loan_end") if d.get("loan_from") else None) if e]
     return not ends or f"{day:%Y-%m-%d}" <= min(ends)
 
@@ -111,7 +113,7 @@ def plan(players, shape, fixtures, now, saved, matches=(), waiting=(), picked=()
     for n, f in enumerate(ahead):
         day = when(f["date"])
         state = {name: b.at(day) for name, b in body.items()}
-        as_is = [_as_of(p, *state[p["name"]]) for p in pool if _here(p, day)]
+        as_is = [_as_of(p, *state[p["name"]]) for p in pool if eligible(p, f)]
         if len(as_is) < len(shape):
             break
         by = {p["name"]: p for p in as_is}
@@ -167,12 +169,12 @@ def names_of(names):
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
-def section(plan, who, waiting=()):
-    """The Next matches part of the Next match page. who(name): his name as a link"""
+def section(plan, who, waiting=(), told=False):
+    """The Next matches part of the Next match page. who(name): his name as a link. told: the first match's minutes are already on the page"""
     if not plan:
         return []
     cells = []
-    for m in plan:
+    for n, m in enumerate(plan):
         f, lines = m["fixture"], []
         for r in m["rest"]:
             lines.append(f"{ui.pill('Rest', 'watch')} {who(r['out'])}, {about(r['fit'])} fit by then. Start {who(r['in'])}, {r['slot']}.")
@@ -180,12 +182,12 @@ def section(plan, who, waiting=()):
             lines.append(f"{ui.pill('Tired', 'poor')} {who(t['name'])}, {about(t['fit'])} fit, but nobody close enough to replace them. Take them off early if you can.")
         if m["tired"] >= 4:
             lines.append(f"{m['tired']} of the team will be under 80% fit, so use your substitutes early.")
-        if m["minutes"]:
+        if m["minutes"] and not (told and n == 0):
             lines.append(f"{ui.pill('Minutes', 'good')} After an hour, " + names_of([f"{who(x['on'])} for {who(x['off'])}" for x in m["minutes"]]) + ".")
         where = f"{'at home' if f['home'] else 'away'}, {f['date'][:-5]}" + (f", {ui.nth(f['rank'])} in the league" if f.get("rank") else "")
         gap = f"{m['gap']}-day gap" if m["gap"] else ""
         cells.append((f"<b>{ui.esc(f['opponent'])}</b>&nbsp;&nbsp;{muted(where + (', ' + gap if gap else ''))}<br>"
-                      + ("<br>".join(lines) or "Everyone should be fit. No changes needed."),))
+                      + ("<br>".join(lines) or ("Everyone should be fit." + (" Minutes are under Substitutes above." if m["minutes"] else " No changes needed."))),))
     out = [head("Next matches", "who to rest, who needs minutes")]
     if waiting:
         them = names_of([f["opponent"] for f in waiting])

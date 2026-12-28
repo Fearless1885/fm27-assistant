@@ -21,6 +21,7 @@ import analysis
 import capture
 import coach
 import contracts
+import formation
 import market
 import picker
 import reader
@@ -29,6 +30,7 @@ import rotation
 import saves
 import scorecard
 import settings
+import subs
 import today
 import ui
 import update
@@ -105,7 +107,7 @@ class Overlay(QWidget):
         self.opponent = self.market_facts = None
         self.focus, self.sessions, self.levels, self.marks, self.moves, self.league = [], [], None, {}, {}, {}
         self.waits, self.retry, self.bids = {}, {}, {}  # refusals still to wait out, refusals to try again, live bids
-        self.rotation = []
+        self.rotation, self.draft, self.shapes = [], None, None  # draft: the shape in the builder, when that is open
         self.changes, self.todo, self.waiting, self.opened, self.card_uid, self.spot = [], [], [], set(), None, None
         self.clock_date = self.strip = self.strip_read = self.new_version = None  # the date FM27 shows, and the pixels it came from
         self.looking, self.wide = False, None
@@ -160,6 +162,7 @@ class Overlay(QWidget):
         self.pitch, self.options, self.team, self.against = ui.Pitch(), ui.page(), ui.Pitch(), QLabel(objectName="against")
         self.pitch.chosen.connect(self.show_position)
         self.team.chosen.connect(self.show_team)
+        self.team.moved.connect(lambda key, code: self.reshape("move:" + picker.SLOT[code], int(key)))
         for page in (self.today, self.card, self.results, self.xi, self.training, self.contracts, self.options):
             page.anchorClicked.connect(self.follow)
 
@@ -218,7 +221,14 @@ class Overlay(QWidget):
         line.addWidget(self.plan_from, 1)
         line.addWidget(self.plan_btn)
         fresh.setLayout(line)
-        self.pages = {"next": stack(self.against, self.team, self.xi), "report": self.results, "training": self.training,
+        top_, line = QWidget(), QHBoxLayout()
+        line.setContentsMargins(0, 0, 2, 0)
+        self.build_btn = QPushButton("Formations", objectName="filter", checkable=True, clicked=self.open_builder)
+        self.build_btn.setToolTip("Try other formations with your players")
+        line.addWidget(self.against, 1)
+        line.addWidget(self.build_btn)
+        top_.setLayout(line)
+        self.pages = {"next": stack(top_, self.team, self.xi), "report": self.results, "training": self.training,
                       "planner": stack(fresh, self.pitch, self.options), "contracts": self.contracts, "squad": stack(filters, tools, self.table)}
         for key, name in (("next", "Next match"), ("report", "Report"), ("training", "Training"), ("planner", "Planner"), ("contracts", "Contracts"), ("squad", "Squad")):
             self.tabs.addTab(self.pages[key], name)
@@ -595,6 +605,10 @@ class Overlay(QWidget):
         picker.use_model(self.model_path)
         career, date, players, detail = self.store.latest_save()
         db = self.store.market() if players else None
+        mine, self.shapes = self.options_set["formation"], None
+        picker.CHOSEN = None
+        if mine and mine["career"] == career and players and mine["shape"] != formation.tidy(picker.shape_from(players)[0]):
+            picker.CHOSEN = mine["shape"]
         self.plan, self.best, self.opponent, self.focus, self.sessions, self.market_facts, self.deals = [], [], None, [], [], None, []
         self.levels, self.league = (picker.league_levels(db["rivals"]), today.league_attributes(db["rivals"])) if db else (None, {})
         if self.clock_date and (not date or when(self.clock_date) < when(date)):
@@ -677,6 +691,8 @@ class Overlay(QWidget):
         if kind == "back":
             self.show_position(self.position)
         elif kind == "go":
+            if rest == "next" and self.draft:
+                self.open_builder(False)  # the advice is about the team, not the formation being tried
             self.go(rest)
         elif kind == "pos":
             self.go("planner")
@@ -691,6 +707,8 @@ class Overlay(QWidget):
             return
         elif kind == "try":
             self.try_player(rest)
+        elif kind == "shape":
+            self.reshape(rest)
         elif kind == "close":
             self.show_card(None)
         elif kind == "more":
@@ -714,7 +732,7 @@ class Overlay(QWidget):
             self.refresh_today()
         else:
             self.planner_link(kind, rest)
-        if bar and kind in ("more", "done", "ignore", "short", "out", "forget", "restore", "contract", "club", "wait", "again", "deal"):
+        if bar and kind in ("more", "done", "ignore", "short", "out", "forget", "restore", "contract", "club", "wait", "again", "deal") or bar and url.toString().startswith("shape:move"):
             bar.setValue(at)
 
     # today
@@ -1170,7 +1188,7 @@ class Overlay(QWidget):
     def refresh(self):
         _, _, before = self.store.squad(before=self.scan_id)
         try:
-            self.advice = picker.advise(self.players, self.game_date, before, self.store.matches())
+            self.advice = picker.advise(self.players, self.game_date, before, self.store.matches(), self.barred())
         except ValueError as e:
             self.advice = None
             self.team.hide()
@@ -1180,15 +1198,22 @@ class Overlay(QWidget):
         self.changes, self.tried = coach.swaps(self.players, self.advice), {}
         lineup = self.advice["lineup"]
         self.rotation = self.plan_ahead(lineup)
-        self.show_team(next((str(i) for i, x in enumerate(lineup) if x["new"]), "0"))
+        if self.draft and not all(p.get("attrs") for p in self.players):
+            self.open_builder(False)
+        self.show_team(self.spot if self.draft else next((str(i) for i, x in enumerate(lineup) if x["new"]), "0"))
+
+    def barred(self):
+        """Names who may not play in the next match, such as players on trial when it is a league match."""
+        f = next(iter(self.coming()), None)
+        return {p["name"] for p in self.players if not rotation.eligible(p, f)} if f else set()
 
     def plan_ahead(self, lineup):
         """Who to rest over the next few matches."""
         _, date, saved, detail = self.store.latest_save()
         if not saved or self.game_date != date:  # the squad on show was read from the screen, without the fitness this needs
             return []
-        shape, read_shape = picker.shape_from(self.players)
-        picked = {p["name"] for p in self.players if p["picked"] in shape} if read_shape else {x["name"] for x in lineup}
+        shape = picker.shape_from(self.players)[0]
+        picked = picker.started(self.players) or {x["name"] for x in lineup}
         return rotation.plan(self.players, shape, self.coming(), self.clock_date or date, date, self.store.matches(), self.waiting, picked,
                              [(x["slot"], x["name"]) for x in lineup], {d["name"] for d in self.deals if d["group"] in ("sell", "leaving")})
 
@@ -1197,8 +1222,65 @@ class Overlay(QWidget):
         done, now = {m["date"] for m in self.store.matches()}, self.clock_date or self.game_date
         return [f for f in self.store.save_detail().get("fixtures", []) if f["date"] not in done and when(f["date"]) >= when(now)]
 
+    def open_builder(self, on):
+        able = bool(self.players) and self.advice and all(p.get("attrs") for p in self.players)
+        self.draft = formation.tidy(picker.shape_from(self.players)[0]) if on and able else None
+        self.build_btn.setChecked(bool(self.draft))
+        self.xi.verticalScrollBar().setValue(0)
+        if self.advice:
+            self.show_team("0")
+        if on and not able:
+            self.say("Save your game in FM27 first. The formation builder needs your players' attributes.")
+
+    def reshape(self, what, spot=None):
+        """A step in the formation builder. what: move:slot, load:name, use, reset or clear"""
+        what, _, rest = what.partition(":")
+        spot, now = int(self.spot) if spot is None else spot, formation.tidy(picker.shape_from(self.players)[0])
+        if what in ("use", "clear"):
+            chosen = {"career": self.store.career(), "shape": self.draft} if what == "use" else None
+            self.options_set = self.options_set | {"formation": chosen}
+            settings.save(self.store.folder, self.options_set)
+            self.draft = None
+            self.build_btn.setChecked(False)
+            self.reload()
+            shape = formation.name(picker.shape_from(self.players)[0])
+            self.say(f"Every page now works from {shape}. FM27 itself hasn't changed, so set it there too." if what == "use" else f"Back to {shape}, the formation in FM27.")
+            return
+        if what == "move" and self.draft and rest in formation.targets(self.draft, spot):
+            self.draft, spot = formation.move(self.draft, spot, rest)
+        elif what == "load":
+            self.draft, spot = list(formation.PRESETS[rest]), 0
+        elif what == "reset":
+            self.draft, spot = now, 0
+        self.show_team(str(spot))
+
+    def show_builder(self, spot):
+        self.spot = spot
+        if self.shapes is None:  # worked out once per save
+            self.shapes = {k: formation.assess(v, self.players, self.levels) for k, v in formation.PRESETS.items()}
+        now, team = formation.assess(self.draft, self.players, self.levels), []
+        for i, slot in enumerate(self.draft):
+            _, name, edge, fit = now["xi"][i] if now else (slot, "Nobody", 0, 0)
+            team.append({"key": str(i), "code": formation.code_of(slot), "title": name.split()[-1], "edge": ui.ACCENT if str(i) == spot else ui.LINE,
+                         "tip": f"{name}, {slot}, {formation.signed(edge)} against your league's average. Drag to move this position",
+                         "lines": [(slot, ui.MUTED), (formation.signed(edge) if fit >= .9 else "Not his position", ui.grade(edge, 1, .2, -.2, -1) if fit >= .9 else ui.FAIR)]})
+        self.team.show_team(team, spot, {str(i): [formation.code_of(s) for s in formation.targets(self.draft, i)] for i in range(11)})
+        self.team.show()
+        self.against.setText("Formation builder")
+        mine = formation.tidy(picker.shape_saved(self.players)[0])
+        self.xi.setHtml(ui.build(formation.page(self.draft, int(spot), mine, formation.tidy(picker.shape_from(self.players)[0]), self.shapes, self.players, self.levels, self.who)))
+
+    def substitutes(self, lineup, by):
+        """The bench and the changes to make, for the team on show."""
+        barred = self.barred()
+        minutes = self.rotation[0]["minutes"] if self.rotation else ()
+        return subs.plan([(x["slot"], by[x["name"]]) for x in lineup], [p for p in self.players if p["name"] not in barred], minutes, self.levels)
+
     def show_team(self, spot):
         """The suggested team, with one position explained."""
+        if self.draft:
+            self.show_builder(spot)
+            return
         a, o, by, self.spot = self.advice, self.opponent, {p["name"]: p for p in self.players}, spot
         team, ms = [], self.store.matches()
         lineup = [x | {"name": self.tried[str(i)], "notes": [], "new": False, "tried": True} if str(i) in self.tried else x for i, x in enumerate(a["lineup"])]
@@ -1221,10 +1303,12 @@ class Overlay(QWidget):
             out.append(para(f"On paper you're {read['level']}." if read["level"] != "evenly matched" else "On paper you're evenly matched."))
         elif o:
             out.append(note("No detail on this opponent yet. Save your game in FM27 to bring in their squad."))
+        if picker.CHOSEN:
+            out.append("<p>" + muted(f"Using your {formation.name(picker.CHOSEN)}. FM27 has {formation.name(picker.shape_saved(self.players)[0])}.") + " " + link("Use FM27's", "shape:clear") + "</p>")
         if not a["shape_read"]:
             out.append(note("Could not read your formation, so this assumes 4-2-3-1."))
         out += self.tried_html(by)
-        out += today.pick(by[x["name"]], x["slot"], self.players, {y["name"] for y in lineup}, self.levels, ms, x.get("tried", False))
+        out += today.pick(by[x["name"]], x["slot"], self.players, {y["name"] for y in lineup} | self.barred(), self.levels, ms, x.get("tried", False))
         if x["notes"]:
             out.append(para((x["name"] + ":", ", ".join(x["notes"]) + ".")))
         if self.changes:
@@ -1233,7 +1317,8 @@ class Overlay(QWidget):
                                                  for s in self.changes if not s["close"]])]
             if close:
                 out.append(note("Too close to matter: " + ", ".join(close) + "."))
-        out += rotation.section(self.rotation, self.who, self.waiting)
+        bench = self.substitutes(lineup, by)
+        out += subs.section(bench, self.who) + rotation.section(self.rotation, self.who, self.waiting, bool(bench))
         if read and read["tips"]:
             out += [head("Tactics for this opponent"), items([(t["change"] + ".", t["why"]) for t in read["tips"]])]
         if o and o["results"]:

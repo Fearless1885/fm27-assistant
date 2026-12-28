@@ -50,6 +50,10 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Rotation:** the Next match page plans the next three matches: who to rest, who should start instead, and who needs minutes (`rotation.py`). Fitness is a forecast from days between matches, stamina and past recovery, and is redone after every save. If the clock has passed a match you haven't saved, the picked team is assumed to have played it.
 
+**Substitutes:** the Next match page suggests a bench and which changes to make after an hour, when you need a goal and when you are ahead (`subs.py`).
+
+**Formation builder:** press Formations on the Next match page, then drag positions or pick a ready-made shape to see how well your players suit it (`formation.py`). “Use this formation” makes every page work from it. FM27 itself is never changed.
+
 **Contracts:** who to renew, sell or let go, from rating against the league, age, wage, value and dates (`contracts.py`). “Rejected” hides a player for about four weeks, “Not keeping” moves him to his own list. Offers are based on what similar players at league rivals earn. Hidden potential is never used.
 
 **Badges:** match ratings are solid green from 8.0, tinted green from 7.3, amber at 6.4 or less and red at 6.0 or less. Player ratings use the same scale against your league's average for the position (+1, +0.3, -0.3, -1).
