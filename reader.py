@@ -345,11 +345,25 @@ def game_date(words):
 def clock(img):
     """The strip of FM27's top bar that holds its date, on a square so the text finder doesn't enlarge it."""
     H, W = img.shape[:2]
-    strip = img[:int(H * .045), int(W * .6):int(W * .95)]
+    return _square(img[:int(H * .045), int(W * .6):int(W * .95)])
+
+
+def _square(strip):
     square = np.zeros((strip.shape[1], strip.shape[1], 3), np.uint8)
     y = (square.shape[0] - strip.shape[0]) // 2
     square[y:y + strip.shape[0]] = strip
     return square
+
+
+def banner(img):
+    """The top middle of the screen, where the match page shows its big score."""
+    H, W = img.shape[:2]
+    return _square(img[:int(H * .22), int(W * .3):int(W * .7)])
+
+
+def has_score(square):
+    """Quick test for the match page, before spending several seconds reading all of it."""
+    return any(re.fullmatch(r"\W*\d{1,2}\s*[-–]\s*\d{1,2}\W*", w[4]) for w in ocr_words(square, min(1.0, 600 / square.shape[1])))
 
 
 def read_clock(square):

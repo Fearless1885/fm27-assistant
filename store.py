@@ -246,14 +246,16 @@ class Store:
             out |= {k: saved[k] for k in ("formation", "mentality")}
         return out
 
-    def add_match(self, scan_id, m):
-        """Save a match, or merge into it if already saved (scan again after scrolling to add the substitutes)."""
+    def add_match(self, scan_id, m, ours=None):
+        """Save a match, or merge into it if already saved (scan again after scrolling to add the substitutes).
+        ours: "home" or "away" if known, otherwise worked out from the players."""
         squad_id, _, squad = self.squad()
         hits = {s: sum(any(same_player(p["name"], q["name"]) for q in squad) for p in m[s + "_players"])
                 for s in ("home", "away")}
         side = max(hits, key=hits.get)
         if hits[side] < 3 or hits["home"] == hits["away"]:
             side = None
+        side = ours or side
         with self.db:
             old = self.db.execute("SELECT id, our_side, stats FROM matches WHERE date IS ? AND home=? AND away=? AND (career IS NULL OR career IS ?)",
                                   (m["date"], m["home"], m["away"], self.career())).fetchone()
@@ -263,7 +265,7 @@ class Store:
                 for k, v in m["stats"].items():
                     was = stats.get(k, [None, None])
                     stats[k] = [n if n is not None else o for n, o in zip(v, was)]
-                self.db.execute("UPDATE matches SET our_side=?, stats=? WHERE id=?", (side, json.dumps(stats), mid))
+                self.db.execute("UPDATE matches SET our_side=?, stats=?, home_goals=?, away_goals=? WHERE id=?", (side, json.dumps(stats), *m["score"], mid))
             else:
                 mid = self.db.execute(
                     "INSERT INTO matches(scan_id,date,competition,home,away,home_goals,away_goals,our_side,stats,tactic,"

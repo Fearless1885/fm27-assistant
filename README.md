@@ -24,7 +24,7 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Second screen:** the screen icon moves the window to your other screen and opens it out, with Today, the pages and the player card side by side. Any window at least 1,050 wide does the same. Size and place are remembered.
 
-**Between saves:** every 8 seconds the overlay looks at the date in FM27's top bar, and reads it only when it has changed. Once a match has passed it moves on to the next opponent and asks you to save. Results, squads and signings only come from a save. Turn this off in Settings.
+**Between saves:** every 8 seconds the overlay looks at the date in FM27's top bar, and reads it only when it has changed. Once a match has passed it moves on to the next opponent and asks you to save. While a match has no report, it also watches for FM27's match page: leave it open for about 30 seconds and the report is read from the screen. Everything else (squads, signings, injuries) only comes from a save. Turn this off in Settings.
 
 **Colours:** green is good, amber is something to watch, red is a problem, blue is a link or something of yours. Anything ordinary stays grey or white.
 

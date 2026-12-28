@@ -6,6 +6,7 @@ import os
 import sys
 from ctypes import wintypes
 from datetime import datetime
+from difflib import SequenceMatcher
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # otherwise numpy reserves about 600 MB it never uses
 import cv2
@@ -91,6 +92,7 @@ class Overlay(QWidget):
         self.changes, self.todo, self.waiting, self.opened, self.card_uid, self.spot = [], [], [], set(), None, None
         self.clock_date = self.strip = self.strip_read = self.new_version = None  # the date FM27 shows, and the pixels it came from
         self.looking, self.wide = False, None
+        self.due, self.banner, self.banner_read, self.tries = None, None, None, {}  # a match we have no report for yet
         self.unload = QTimer(self, interval=120_000, singleShot=True, timeout=self.free_reader)
 
         root = QWidget(objectName="root")
@@ -341,24 +343,60 @@ class Overlay(QWidget):
 
         def grab():
             try:
-                return reader.clock(capture.grab()[0])
+                img = capture.grab()[0]
             except capture.CaptureError:  # FM27 is closed or minimised
-                return None
+                return None, None
+            return reader.clock(img), reader.banner(img)
         self.start(grab, self.looked, self.look_failed)
 
     def look_failed(self, _msg):
         self.looking = False
 
-    def looked(self, strip):
-        """Read the date only once the bar has changed and then stayed still."""
+    def looked(self, seen):
+        """Read something only once it has changed and then stayed still: the date, or the score if a match report is due."""
+        strip, banner = seen
         self.looking = False
         same = lambda a, b: a is not None and b is not None and a.shape == b.shape and np.count_nonzero(cv2.absdiff(a, b) > 60) < 15
         still, self.strip = same(strip, self.strip), strip
-        if strip is None or not still or same(strip, self.strip_read):
+        paused, self.banner = same(banner, self.banner), banner
+        if strip is None:
             return
-        self.strip_read, self.looking = strip, True
-        self.unload.start()
-        self.start(lambda: reader.read_clock(strip), self.clock_read, self.look_failed)
+        if still and not same(strip, self.strip_read):
+            self.strip_read, self.looking = strip, True
+            self.unload.start()
+            self.start(lambda: reader.read_clock(strip), self.clock_read, self.look_failed)
+        elif self.due and paused and not same(banner, self.banner_read) and self.tries.get(self.due["date"], 0) < 6:
+            self.banner_read, self.looking = banner, True
+            self.unload.start()
+
+            def read():
+                if not reader.has_score(banner):
+                    return None
+                img, build = capture.grab()
+                return img, build, reader.read_other(img)
+            self.start(read, self.match_seen, self.look_failed)
+
+    def match_seen(self, result):
+        """A page with a big score was open while a report was due. Use it only if it is that match, and finished."""
+        self.looking = False
+        f = self.due
+        if not result or not f:
+            return
+        self.tries[f["date"]] = self.tries.get(f["date"], 0) + 1
+        img, build, page = result
+        m = page["detail"] if page["kind"] == "match" else None
+        if not m or m["date"] not in (None, f["date"]) or len(m["stats"]) < 5:
+            return
+        them = m["away" if f["home"] else "home"]
+        if SequenceMatcher(None, them.lower(), f["opponent"].lower()).ratio() < .6:
+            return
+        run = [v or 0 for v in m["stats"].get("distance", (0, 0))]
+        if when(self.clock_date) <= when(f["date"]) and min(run) < 95:  # still match day, and too little running for a full match
+            return
+        m["date"] = f["date"]
+        self.match_scanned(self.store.add_scan(img, "match", page["game_date"], build, words=page["words"], detail=m), m, "home" if f["home"] else "away")
+        if self.store.matches()[0]["date"] == f["date"]:
+            self.say(f"Read your match against {f['opponent']} from FM27. Save when you can, to bring in the rest.")
 
     def clock_read(self, date):
         self.looking = False
@@ -449,6 +487,8 @@ class Overlay(QWidget):
             self.clock_date = None
         done = {m["date"] for m in self.store.matches()}
         gone = lambda d: d in done or bool(self.clock_date) and when(d) < when(self.clock_date)
+        due = [f for f in detail.get("fixtures", []) if f["date"] not in done and self.clock_date and when(f["date"]) <= when(self.clock_date)]
+        self.due = due[-1] if due else None
         self.waiting = [f for f in detail.get("fixtures", []) if f["date"] not in done and gone(f["date"])]
         if db:
             shape, ms = picker.shape_from(players)[0], self.store.matches()
@@ -549,7 +589,7 @@ class Overlay(QWidget):
         out = [lead(f"{o['name']} {'at home' if o['home'] else 'away'}, {o['date']}" if o else "No match scheduled")]
         if self.waiting:
             out += [head("Save your game"), para(f"You've played {report.names(f['opponent'] for f in self.waiting)} since your last save. "
-                                                 "Save in FM27 and the result comes in by itself.")]
+                                                 "Save in FM27 and the result comes in by itself. For just the report, leave the match page open in FM27 for about 30 seconds.")]
         everything = today.advice(self.changes, o, self.sessions, self.notes, self.plan, self.marks)
         off = today.hidden(self.store.settled(), lambda d: (when(now) - when(d)).days)
         self.todo = [t for t in everything if t["key"] not in off]
@@ -750,8 +790,8 @@ class Overlay(QWidget):
             msg += f" Check {len(data['warnings'])}: " + "; ".join(data["warnings"][:3])
         self.say(msg)
 
-    def match_scanned(self, sid, m):
-        side = self.store.add_match(sid, m)
+    def match_scanned(self, sid, m, ours=None):
+        side = self.store.add_match(sid, m, ours)
         self.reload()
         title = f"{m['home']} {m['score'][0]}-{m['score'][1]} {m['away']}"
         if side is None:
@@ -772,7 +812,12 @@ class Overlay(QWidget):
         saved = self.store.latest_save()[2]
         name = lambda x: f"{x['opponent']} {x['score'][0]}–{x['score'][1]}"
         club = self.store.save_detail().get("club") or "Your team"
-        out = [ui.scoreline(club, m["opponent"], m["score"], f"{m['competition']}, {m['date'] or 'date not read'}, {m['venue']}", [x["score"] for x in ms[:6]]),
+        late = []
+        if self.waiting:
+            f = self.waiting[-1]
+            late = [head(f"Waiting for {f['opponent']}, {f['date']}"), para("This match isn't in yet, so the report below is for the one before. Save in FM27, "
+                                                                          "or leave the match page open there for about 30 seconds.")]
+        out = late + [ui.scoreline(club, m["opponent"], m["score"], f"{m['competition']}, {m['date'] or 'date not read'}, {m['venue']}", [x["score"] for x in ms[:6]]),
                lead(report.headline(*two)), head("Match stats", "you first"), ui.bars([(label, *cells[0]) for label, cells in report.table(two[:1])])]
         if len(two) > 1:
             out += self.more("report.before", f"the match before, {name(two[1])}", [ui.bars([(label, *cells[1]) for label, cells in report.table(two)])])

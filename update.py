@@ -3,6 +3,7 @@ import io
 import json
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-VERSION = "1.1.0"
+import certifi
+
+VERSION = "1.2.0"
 REPO = "Fearless1885/fm27-assistant"  # on GitHub. Must be public
 APP = Path(__file__).resolve().parent
 OLD = Path.home() / ".fm-assistant" / "previous"
@@ -24,12 +27,15 @@ class UpdateError(Exception):
 
 
 def _get(url, limit=LIMIT):
+    trusted = ssl.create_default_context(cafile=certifi.where())  # Windows can still hold expired certificates, which Python trips over
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "fm27-assistant"}), timeout=30) as r:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "fm27-assistant"}), timeout=30, context=trusted) as r:
             data = r.read(limit + 1)
     except urllib.error.HTTPError as e:
         raise UpdateError("No release has been published yet." if e.code == 404 else f"GitHub returned an error ({e.code}). Try again later.")
-    except OSError:
+    except OSError as e:
+        if isinstance(getattr(e, "reason", e), ssl.SSLError):
+            raise UpdateError("Couldn't make a secure connection to GitHub, so I didn't download anything.")
         raise UpdateError("Couldn't reach GitHub. Check your internet connection.")
     if len(data) > limit:
         raise UpdateError("The update is larger than expected, so I didn't install it.")
