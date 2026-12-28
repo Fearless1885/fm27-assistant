@@ -2,6 +2,7 @@
 import argparse
 import ctypes
 import gc
+import html
 import os
 import sys
 from ctypes import wintypes
@@ -14,7 +15,7 @@ import cv2
 import numpy as np
 from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QApplication, QBoxLayout, QButtonGroup, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QSizeGrip, QSizePolicy,
+from PySide6.QtWidgets import (QApplication, QBoxLayout, QButtonGroup, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QSizeGrip, QSizePolicy,
                                QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 import analysis
@@ -31,6 +32,7 @@ import rotation
 import saves
 import scorecard
 import settings
+import single
 import slim
 import subs
 import swap
@@ -45,6 +47,7 @@ from store import DATA, Store
 from ui import grid, head, items, lead, link, muted, note, para
 
 SCAN, HIDE = 1, 2
+FRAME = Qt.Window | Qt.FramelessWindowHint | Qt.WindowSystemMenuHint | Qt.WindowMinimizeButtonHint  # our own title bar, and a taskbar button that works like any other
 TEXT = reader.Helper()
 cv2.setNumThreads(1)  # only small jobs here, not worth waking every core for
 CALM, ALERT = 8000, 3000  # how often to look at FM27, in ms: normally, and while a match report is due
@@ -105,7 +108,10 @@ class Overlay(QWidget):
     arrived = Signal(object)  # (save, club and results), sent from the import while it is still running
 
     def __init__(self, store):
-        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        super().__init__(None, FRAME | Qt.WindowStaysOnTopHint)
+        self.setWindowTitle("FM27 Assistant")
+        self.setWindowIcon(ui.app_icon())
+        self.only = None  # what keeps a second copy from opening
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.store, self.jobs, self.drag = store, set(), None
         self.options_set = settings.load(store.folder)
@@ -118,7 +124,7 @@ class Overlay(QWidget):
         self.rotation, self.draft, self.shapes = [], None, None  # draft: the shape in the builder, when that is open
         self.style_check, self.checking, self.style_at = None, False, None  # the tactic check, whether it is open, and the style being explained
         self.changes, self.todo, self.waiting, self.opened, self.card_uid, self.spot = [], [], [], set(), None, None
-        self.clock_date = self.strip = self.strip_read = self.new_version = None  # the date FM27 shows, and the pixels it came from
+        self.clock_date = self.strip = self.strip_read = self.new_version = self.later = None  # the date FM27 shows, and the pixels it came from
         self.looking, self.wide = False, None
         self.due, self.banner, self.banner_read, self.tries = None, None, None, {}  # a match we have no report for yet
         self.rest_until, self.build_before = 0, None
@@ -142,7 +148,7 @@ class Overlay(QWidget):
         self.slim.opened.connect(self.open_from_strip)
         self.slim.done.connect(self.done_from_strip)
         self.slim.grow.connect(lambda: self.shrink(False))
-        self.slim.away.connect(self.hide)
+        self.slim.away.connect(self.showMinimized)
         outer.addWidget(self.slim)
         shell = QVBoxLayout(root)
         shell.setContentsMargins(1, 1, 1, 1)
@@ -165,8 +171,8 @@ class Overlay(QWidget):
         self.import_btn.setToolTip("Happens by itself whenever you save in FM27")
         small = QPushButton("\ue73f", objectName="icon", clicked=lambda: self.shrink(True))
         small.setToolTip("Shrink to a slim strip")
-        hide = QPushButton("\ue921", objectName="icon", clicked=self.hide)
-        hide.setToolTip("Hide (Ctrl+Shift+H brings it back)")
+        hide = QPushButton("\ue921", objectName="icon", clicked=self.showMinimized)
+        hide.setToolTip("Minimise to the taskbar (Ctrl+Shift+H also brings it back)")
         leave = QPushButton("\ue8bb", objectName="icon", clicked=QApplication.quit)
         leave.setToolTip("Quit")
         self.update_btn = QPushButton("Update", objectName="main", clicked=self.install_update, visible=False)
@@ -291,6 +297,17 @@ class Overlay(QWidget):
                       "planner": stack(fresh, self.pitch, self.options), "contracts": self.contracts, "squad": stack(shown, filters, tools, self.young_page, self.table)}
         for key, name in (("next", "Next match"), ("report", "Report"), ("training", "Training"), ("planner", "Planner"), ("contracts", "Contracts"), ("squad", "Squad")):
             self.tabs.addTab(self.pages[key], name)
+        self.news, line = QFrame(objectName="update", visible=False), QHBoxLayout()  # a newer version, in words nobody can miss
+        line.setContentsMargins(12, 8, 8, 8)
+        self.news_text = QLabel(wordWrap=True, textFormat=Qt.RichText)
+        self.news_btn = QPushButton("Install and restart", objectName="main", clicked=self.install_update)
+        self.later_btn = QPushButton("Later", clicked=self.put_off)
+        self.later_btn.setToolTip("Hides this until you next start the assistant. The Update button at the top stays")
+        line.addWidget(self.news_text, 1)
+        line.addWidget(self.later_btn)
+        line.addWidget(self.news_btn)
+        self.news.setLayout(line)
+        box.addWidget(self.news)
         self.live_box = QLabel(objectName="live", wordWrap=True, visible=False, textFormat=Qt.RichText)
         box.addWidget(self.live_box)
         self.body = QBoxLayout(QBoxLayout.TopToBottom)
@@ -396,8 +413,8 @@ class Overlay(QWidget):
         if self.waiting:
             missing = report.names(f["opponent"] for f in self.waiting)
             items.insert(0, {"key": "", "title": f"Save in FM27 to bring in {missing}", "why": "The rest is from before that match.", "go": "go:today", "colour": ui.FAIR})
-        if self.new_version:
-            items.insert(min(2, len(items)), {"key": "", "title": f"Update to {self.new_version}", "why": "A newer version of the assistant is ready.", "go": "go:today", "colour": ui.ACCENT})
+        if self.new_version and self.new_version != self.later:
+            items.insert(0, {"key": "", "title": f"Install update {self.new_version.lstrip('v')}", "why": "A new version of the assistant is ready. Click to see how to install it.", "go": "go:today", "colour": ui.ACCENT})
         if coming:
             days = (when(coming[0]["date"]) - when(now)).days
             self.slim.fill(f"{coming[0]['opponent']} ({'H' if coming[0]['home'] else 'A'})", "today" if days == 0 else "tomorrow" if days == 1 else f"in {days} days", items)
@@ -422,7 +439,7 @@ class Overlay(QWidget):
         self.saving.start() if hasattr(self, "saving") else None
 
     def remember_place(self):
-        if self.isVisible():
+        if self.isVisible() and not self.isMinimized():
             if self.compact:
                 self.options_set["strip_place"] = [self.x(), self.y(), self.width()]
             else:
@@ -445,7 +462,21 @@ class Overlay(QWidget):
         self.setGeometry(room.x() + (room.width() - w) // 2, room.y() + (room.height() - h) // 2, w, h)
 
     def toggle(self):
-        self.setVisible(not self.isVisible())
+        if self.isVisible() and not self.isMinimized():
+            self.showMinimized()
+        else:
+            self.bring_back()
+
+    def bring_back(self):
+        self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def closeEvent(self, e):
+        """Closed from the taskbar."""
+        super().closeEvent(e)
+        QApplication.quit()
 
     def say(self, text):
         self.status.setText(text)
@@ -460,8 +491,7 @@ class Overlay(QWidget):
         self.setStyleSheet(ui.scaled(ui.style()))
         self.table.verticalHeader().setDefaultSectionSize(round(31 * ui.SCALE))
         self.setWindowOpacity(self.options_set["opacity"])
-        # Off top it is an ordinary window with a taskbar button, so it can't get lost behind others.
-        flags = Qt.FramelessWindowHint | (Qt.WindowStaysOnTopHint | Qt.Tool if self.options_set["on_top"] else Qt.Window)
+        flags = FRAME | Qt.WindowStaysOnTopHint if self.options_set["on_top"] else FRAME
         if self.windowFlags() != flags:
             showing = self.isVisible()
             self.setWindowFlags(flags)
@@ -530,15 +560,30 @@ class Overlay(QWidget):
         """version: the newer one, or None. Also runs once by itself at startup, before Settings has ever been opened."""
         self.new_version = version
         self.fill_strip()
+        self.news.setVisible(bool(version) and version != self.later)
+        if version:
+            self.tell_news(f"Version {version.lstrip('v')} of the assistant is ready to install",
+                           f"You have {update.VERSION}. Click <b>Install and restart</b>. It takes about a minute, and your squad, history and settings stay as they are.")
         self.update_btn.setVisible(bool(version))
         if hasattr(self, "settings"):
             self.settings.app_btn.setEnabled(True)
             self.settings.app.setText(f"Version {version} is available" if version else f"You have the newest version ({update.VERSION}).")
             self.settings.app_btn.setText("Install it" if version else "Check for an update")
 
+    def tell_news(self, title, text):
+        self.news_text.setText(f"<b style='color:{ui.ACCENT}'>{title}</b><br>{text}")
+
+    def put_off(self):
+        self.later = self.new_version
+        self.news.hide()
+        self.fill_strip()
+
     def app_problem(self, msg):
         self.say(msg)
-        self.update_btn.setEnabled(True)
+        for b in (self.update_btn, self.news_btn, self.later_btn):
+            b.setEnabled(True)
+        if self.new_version:
+            self.tell_news("The update wasn't installed", html.escape(msg) + " Your current version still works.")
         if hasattr(self, "settings"):
             self.settings.app.setText(msg)
             self.settings.app_btn.setEnabled(True)
@@ -546,16 +591,30 @@ class Overlay(QWidget):
     def install_update(self):
         if not self.import_btn.isEnabled():
             self.say("Wait for the save import to finish, then try again.")
+            self.tell_news("Your save is still being imported", "Wait a few seconds for it to finish, then click <b>Install and restart</b> again.")
+            self.news.show()
             return
-        self.update_btn.setEnabled(False)
+        for b in (self.update_btn, self.news_btn, self.later_btn):
+            b.setEnabled(False)
         self.say("Installing the update…")
+        self.tell_news(f"Installing version {self.new_version.lstrip('v')}…", "Downloading and checking it. The assistant closes and opens again by itself.")
+        self.news.show()
         self.start(lambda: update.install(self.new_version), self.updated, self.app_problem)
 
     def updated(self, version):
         self.say(f"Updated to {version}. Restarting…")
         self.remember_place()
+        if self.only:
+            self.only.release()
         update.restart()
         QApplication.quit()
+
+    def watch_versions(self):
+        """Look for a newer version now, and every few hours for anyone who leaves the assistant open."""
+        look = lambda: self.new_version or self.start(update.latest, lambda v: v and self.app_checked(v), lambda _msg: None)
+        self.version_timer = QTimer(self, interval=4 * 3600 * 1000, timeout=look)
+        self.version_timer.start()
+        look()
 
     # FM27's own date, read from its top bar between saves
     def watch_clock(self):
@@ -704,6 +763,11 @@ class Overlay(QWidget):
         job.failed.connect(failed)
         job.finished.connect(self.forget_job)
         job.start()
+
+    def finish(self, wait=1500):
+        """Give running work a moment to end as the app closes. -> whether all of it did"""
+        until = monotonic() + wait / 1000
+        return all([job.wait(max(1, int((until - monotonic()) * 1000))) for job in list(self.jobs)])
 
     def forget_job(self):
         """Let go of a finished job and everything it held. Qt would otherwise keep each one, with its picture of the screen, until the app closes."""
@@ -1771,10 +1835,18 @@ def main():
     ap.add_argument("--image", help="scan this image file instead of the game")
     ap.add_argument("--data", help="use another data folder (for testing)")
     args = ap.parse_args()
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("FM27Assistant")  # otherwise the taskbar shows Python's icon
     app = QApplication(sys.argv[:1])
+    only = None if args.data or args.image else single.Single()
+    if only and not only.first:
+        only.ring()
+        return
     app.setStyle("Fusion")
     app.setQuitOnLastWindowClosed(False)
     w = Overlay(Store(args.data) if args.data else Store())
+    w.only = only
+    if only:
+        only.listen(w.bring_back)
     keys = Hotkeys({SCAN: w.scan, HIDE: w.toggle})
     app.installNativeEventFilter(keys)
     mods = 0x0002 | 0x0004 | 0x4000  # Ctrl + Shift, no repeat
@@ -1786,12 +1858,18 @@ def main():
     if not args.image:
         w.watch()
         w.watch_clock()
-        if update.REPO:  # a quiet look for a newer version, once each start
-            w.start(update.latest, w.app_checked, lambda _msg: None)
+        if update.REPO:
+            w.watch_versions()
     if args.image:
         img = cv2.imdecode(np.fromfile(args.image, np.uint8), cv2.IMREAD_COLOR)
         QTimer.singleShot(0, lambda: w.scan(img))
-    sys.exit(app.exec())
+    code = app.exec()
+    if not w.finish():  # Qt crashes if it is taken apart with work still running
+        TEXT.close()
+        if sys.stdout:
+            sys.stdout.flush()
+        os._exit(code)
+    sys.exit(code)
 
 
 if __name__ == "__main__":

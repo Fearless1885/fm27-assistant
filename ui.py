@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QPixmap, QTextCharFormat, QTextCursor, QTextFormat, QTextTable
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap, QTextCharFormat, QTextCursor, QTextFormat, QTextTable
 from PySide6.QtWidgets import QSizePolicy, QStyledItemDelegate, QTableWidgetItem, QToolTip, QTextBrowser, QWidget
 
 THEMES = {  # blue only for things you can click or that are yours; good, watch and problem colours; anything ordinary stays grey
@@ -18,6 +18,28 @@ THEMES = {  # blue only for things you can click or that are yours; good, watch 
     "light": dict(BACK="#eaeef2", BAR="#ffffff", PANEL="#ffffff", RAISED="#f3f6f9", LINE="#d5dce4", TEXT="#17202b", MUTED="#556173", ACCENT="#175ca8",
                   SOFT="#d2e3f6", ON_ACCENT="#ffffff", GOOD="#14704a", ON_GOOD="#ffffff", FAIR="#805800", POOR="#b03a2a", OFF="#98a2b0", MARKED="#bcd5ef", ROW_ON="#d8e7f7",
                   GRASS="#d5e8dc", STRIPE="#cbe2d4", CHALK="#f4faf6")}
+
+
+def app_icon():
+    """A small pitch, drawn here so that it comes with every update."""
+    icon = QIcon()
+    for n in (16, 24, 32, 48, 256):
+        img = QPixmap(n, n)
+        img.fill(Qt.transparent)
+        q = QPainter(img)
+        q.setRenderHint(QPainter.Antialiasing)
+        q.scale(n / 32, n / 32)
+        q.setPen(Qt.NoPen)
+        q.setBrush(QColor("#2a9463"))
+        q.drawRoundedRect(QRectF(.5, .5, 31, 31), 6, 6)
+        q.setPen(QPen(QColor("#ffffff"), 2))
+        q.setBrush(Qt.NoBrush)
+        q.drawRoundedRect(QRectF(5, 5, 22, 22), 1.5, 1.5)
+        q.drawLine(5, 16, 27, 16)
+        q.drawEllipse(QRectF(12, 12, 8, 8))
+        q.end()
+        icon.addPixmap(img)
+    return icon
 
 
 def set_theme(name):
@@ -81,6 +103,7 @@ QHeaderView::up-arrow {{ image: url({up}); width: 9px; height: 9px; subcontrol-p
 QHeaderView::down-arrow {{ image: url({down}); width: 9px; height: 9px; subcontrol-position: center right; right: 4px; }}
 #settings {{ background: {BACK}; }}
 #card {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 10px; padding: 8px; }}
+#update {{ background: {PANEL}; border: 1px solid {ACCENT}; border-radius: 8px; }}
 #live {{ background: {PANEL}; border: 1px solid {ACCENT}; border-radius: 8px; padding: 8px 10px; }}
 #against {{ font: 13pt {HEAD}; padding: 6px 2px 4px 2px; }}
 QComboBox, QSpinBox, QLineEdit {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 6px; padding: 5px 8px; min-width: 60px; }}

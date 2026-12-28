@@ -59,7 +59,7 @@ class Strip(QWidget):
             row.addWidget(line, 1)
             row.addWidget(tick)
             self.lines.append((line, tick))
-        for glyph, tip, signal in (("\ue740", "Full assistant", self.grow), ("\ue921", "Hide (Ctrl+Shift+H brings it back)", self.away)):
+        for glyph, tip, signal in (("\ue740", "Full assistant", self.grow), ("\ue921", "Minimise to the taskbar (Ctrl+Shift+H also brings it back)", self.away)):
             b = QPushButton(glyph, objectName="icon")
             b.setToolTip(tip)
             b.clicked.connect(signal)
