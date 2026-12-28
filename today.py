@@ -3,6 +3,7 @@ from statistics import mean
 
 import market
 import picker
+import rotation
 import ui
 from reader import parse_positions
 from ui import grid, head, muted, para
@@ -12,7 +13,7 @@ WAIT = 30  # in-game days before trying again after a refusal. A rough guess: th
 REFUSED = {"contract": "Rejected your contract", "club": "His club said no"}
 
 
-def advice(changes, opponent, sessions, notes, plan, marks, retry=(), deals=()):
+def advice(changes, opponent, sessions, notes, plan, marks, retry=(), deals=(), ahead=()):
     """Everything worth doing, most urgent first. -> [{key, kind, title, why, go, colour}]
     Keys for match advice name the match, so marking one only hides it for that match."""
     out, game = [], (opponent or {}).get("date", "")
@@ -23,6 +24,11 @@ def advice(changes, opponent, sessions, notes, plan, marks, retry=(), deals=()):
     for s in [s for s in changes if not s["close"]][:2]:
         add(f"{game}|swap|{s['in']}|{s['out']}", "Team", f"Start {s['in']} for {s['out']}, {s['slot']}", s["why"] + ".", "go:next",
             ui.POOR if "injured" in s["why"] else ui.FAIR)
+    for m in [m for m in ahead if m["rest"]][:1]:
+        f, names = m["fixture"], [r["out"] for r in m["rest"]]
+        add(f"{f['date']}|rest|{'|'.join(names)}", "Fitness", f"Rest {rotation.names_of(names)} against {f['opponent']}",
+            (f"{m['gap']} days after the match before. " if m["gap"] else "") + ". ".join(
+                f"{r['out']} should be {rotation.about(r['fit'])} fit by then, so start {r['in']}" for r in m["rest"][:2]) + ".", "go:next", ui.FAIR)
     for d in [d for d in deals if d["group"] == "now" and d["urgent"]][:2]:
         add(f"deal|{d['uid']}", "Contracts", f"Decide on {d['name']}", d["text"], "go:contracts", ui.POOR)
     for t in ((opponent or {}).get("read") or {}).get("tips", [])[:1]:

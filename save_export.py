@@ -203,6 +203,9 @@ def export(path, limits):
         if ours_in[main_comp] >= 10:  # before the season starts there is no league table to go by
             league.add(main_comp)
         kind = lambda cid: "Friendly" if cid == 131 else "League" if cid in league else "Competitive"
+        table = next((t.rows for t in optional(s, "league_tables") if t.competition_id == main_comp and any(r.team_id == team for r in t.rows)), ())
+        place = {r.team_id: r.position for r in table if r.played}
+        standing = next(({"position": r.position, "of": len(table), "points": r.points, "played": r.played} for r in table if r.team_id == team), None)
         teams = {}
         for t in optional(s, "team_match_stats"):
             if team in (t.home_team_id, t.away_team_id):
@@ -221,7 +224,8 @@ def export(path, limits):
             names = (f.home_club_short_name, f.away_club_short_name)
             if not f.played or f.home_goals is None:
                 if f.date >= today:
-                    coming.append((f.date, {"date": day(f.date), "opponent": names[home], "home": home, "competition": kind(f.competition_id)}))
+                    coming.append((f.date, {"date": day(f.date), "opponent": names[home], "home": home, "competition": kind(f.competition_id),
+                                            "rank": place.get(opp) if f.competition_id == main_comp else None}))
                 continue
             both, stats = teams.get((f.date, f.home_team_id, f.away_team_id), {}), {}
             if len(both) == 2:
@@ -250,7 +254,7 @@ def export(path, limits):
         yield {"club": club.club_name, "game_date": day(today), "build": s.info.build,
                "tactic": {"formation": tactic.name.split(" - ")[0], "mentality": tactic.mentality.label.name.replace("_", " ").capitalize(),
                           "instructions": {}} if tactic else None,
-               "players": players, "matches": matches, "fixtures": [f for _, f in sorted(coming, key=lambda t: t[0])[:5]], "training": weeks}
+               "players": players, "matches": matches, "fixtures": [f for _, f in sorted(coming, key=lambda t: t[0])[:8]], "training": weeks, "standing": standing}
         yield {"market": try_market(s, everyone, club.club_uid, team, main_comp, long_term, limits)}
         snapshot = {"game_date": today.isoformat(), "build": s.info.build,
                     "players": [{"uid": p.uid, "name": p.name, "age": p.age, "height": p.height_cm, "club": p.club_uid,

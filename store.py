@@ -193,7 +193,7 @@ class Store:
     def import_save(self, data, career):
         """Store what save_export.py read. Re-importing the same in-game day replaces it."""
         now = datetime.now().isoformat(timespec="seconds")
-        detail = {k: data[k] for k in ("club", "tactic", "fixtures", "training")}
+        detail = {k: data[k] for k in ("club", "tactic", "fixtures", "training")} | {"standing": data.get("standing")}
         detail["played"] = [m["date"] for m in data["matches"]]
         with self.db:
             old = [r[0] for r in self.db.execute("SELECT id FROM scans WHERE source='save' AND career=? AND game_date=?",

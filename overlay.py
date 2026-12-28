@@ -25,6 +25,7 @@ import market
 import picker
 import reader
 import report
+import rotation
 import saves
 import scorecard
 import settings
@@ -104,6 +105,7 @@ class Overlay(QWidget):
         self.opponent = self.market_facts = None
         self.focus, self.sessions, self.levels, self.marks, self.moves, self.league = [], [], None, {}, {}, {}
         self.waits, self.retry, self.bids = {}, {}, {}  # refusals still to wait out, refusals to try again, live bids
+        self.rotation = []
         self.changes, self.todo, self.waiting, self.opened, self.card_uid, self.spot = [], [], [], set(), None, None
         self.clock_date = self.strip = self.strip_read = self.new_version = None  # the date FM27 shows, and the pixels it came from
         self.looking, self.wide = False, None
@@ -726,24 +728,46 @@ class Overlay(QWidget):
         if self.waiting:
             out += [head("Save your game"), para(f"You've played {report.names(f['opponent'] for f in self.waiting)} since your last save. "
                                                  "Save in FM27 and the result comes in by itself. For just the report, leave the match page open in FM27 for about 30 seconds.")]
-        everything = today.advice(self.changes, o, self.sessions, self.notes, self.plan, self.marks, self.retry.items(), self.deals)
+        everything = today.advice(self.changes, o, self.sessions, self.notes, self.plan, self.marks, self.retry.items(), self.deals, self.rotation)
         off = today.hidden(self.store.settled(), lambda d: (when(now) - when(d)).days)
         self.todo = [t for t in everything if t["key"] not in off]
         out += [head("What to do now"), today.rows(self.todo[:6]) if self.todo else para("Nothing needs changing. Save after your next match for new advice.")]
         if len(self.todo) < len(everything):
             out.append("<p>" + muted(f"{len(everything) - len(self.todo)} done or ignored.") + " " + link("Bring them back", "unhide:") + "</p>")
-        ms, facts = self.store.matches(), []
+        out += [head("At a glance"), grid([(muted(a), b) for a, b in self.glance(detail, now)], None, (), (140, None)),
+                note(f"From your save on {date}." + (f" FM27 is now at {now}, so the rest updates when you save." if now != date else ""))]
+        self.today.setHtml(ui.build(out))
+
+    def glance(self, detail, now):
+        """At a glance. Whatever the clock has overtaken says so, rather than showing the old answer."""
+        ms, coming, facts = self.store.matches(), self.coming(), []
+        also = lambda text: "&nbsp;&nbsp;" + muted(text) if text else ""
+        span = lambda text: f"<span>{text}</span>"
+        missing = [f["opponent"] for f in self.waiting]
+        if coming:
+            days = (when(coming[0]["date"]) - when(now)).days
+            facts.append(("Next match", span(link(coming[0]["opponent"], "go:next", ui.TEXT) + "&nbsp;&nbsp;" + ("today" if days == 0 else "tomorrow" if days == 1 else f"in {days} days")
+                                             + also(rotation.load(coming, now)))))
+        if missing:
+            facts.append(("Last result", span(link(missing[-1], "go:report", ui.TEXT) + also("waiting for your save"))))
+        elif ms:
+            facts.append(("Last result", span(link(f"{ms[0]['opponent']} {ms[0]['score'][0]}–{ms[0]['score'][1]}", "go:report", ui.TEXT) + also(ms[0]["date"][:-5] if ms[0]["date"] else ""))))
         if ms:
-            facts += [("Last result", link(f"{ms[0]['opponent']} {ms[0]['score'][0]}–{ms[0]['score'][1]}", "go:report", ui.TEXT)),
-                      ("Form", "<span>" + "&nbsp;".join(ui.form(ms[:6])) + "&nbsp;&nbsp;" + muted("newest first") + "</span>")]
+            facts.append(("Form", span("&nbsp;".join(ui.form(ms[:6])) + also("newest first" + (f", without {missing[-1]}" if missing else "")))))
+        table = detail.get("standing")
+        if table and table["played"]:
+            facts.append(("League", span(f"{ui.nth(table['position'])} of {table['of']}" + also(
+                f"{table['points']} point{'s' if table['points'] != 1 else ''} from {table['played']} match{'es' if table['played'] != 1 else ''}"))))
+        squad = [p for p in self.players if p.get("senior") and p.get("attrs")]
+        if squad:
+            out = [self.who(p["name"]) for p in squad if not picker.available(p)]
+            facts.append(("Available", span(f"{len(squad) - len(out)} of {len(squad)}" + (also("without") + " " + ", ".join(out[:3]) + also(f"and {len(out) - 3} more" if len(out) > 3 else "") if out else ""))))
         if self.plan:
             for label, n in (("Weakest position", self.plan[0]), ("Strongest position", self.plan[-1])):
-                facts.append((label, "<span>" + link(n["slot"], f"pos:{n['slot']}", ui.TEXT) + "&nbsp;&nbsp;" + muted(f"{ui.nth(n['rank'])} of {n['of']}") + "</span>"))
+                facts.append((label, span(link(n["slot"], f"pos:{n['slot']}", ui.TEXT) + also(f"{ui.nth(n['rank'])} of {n['of']}"))))
         if self.market_facts:
             facts.append(("To spend", f"£{self.market_facts['budget']:,}, plus £{self.market_facts['wage_room']:,} a week"))
-        out += [head("At a glance"), grid([(muted(a), b) for a, b in facts], None, (), (140, None)),
-                note(f"From your save on {date}." + (f" FM27 is now at {now}." if now != date else ""))]
-        self.today.setHtml(ui.build(out))
+        return facts
 
     # player card
     def show_card(self, uid):
@@ -1029,7 +1053,7 @@ class Overlay(QWidget):
 
     # next match
     def load_latest(self):
-        self.changes = []
+        self.changes, self.rotation = [], []
         self.scan_id, self.game_date, self.players = self.store.squad()
         self.uids = {p["name"]: p["uid"] for p in self.players if p.get("uid")}
         if not self.players:
@@ -1155,7 +1179,23 @@ class Overlay(QWidget):
         self.store.add_advice(self.scan_id, self.advice)
         self.changes, self.tried = coach.swaps(self.players, self.advice), {}
         lineup = self.advice["lineup"]
+        self.rotation = self.plan_ahead(lineup)
         self.show_team(next((str(i) for i, x in enumerate(lineup) if x["new"]), "0"))
+
+    def plan_ahead(self, lineup):
+        """Who to rest over the next few matches."""
+        _, date, saved, detail = self.store.latest_save()
+        if not saved or self.game_date != date:  # the squad on show was read from the screen, without the fitness this needs
+            return []
+        shape, read_shape = picker.shape_from(self.players)
+        picked = {p["name"] for p in self.players if p["picked"] in shape} if read_shape else {x["name"] for x in lineup}
+        return rotation.plan(self.players, shape, self.coming(), self.clock_date or date, date, self.store.matches(), self.waiting, picked,
+                             [(x["slot"], x["name"]) for x in lineup], {d["name"] for d in self.deals if d["group"] in ("sell", "leaving")})
+
+    def coming(self):
+        """Matches still to be played, as far as we know."""
+        done, now = {m["date"] for m in self.store.matches()}, self.clock_date or self.game_date
+        return [f for f in self.store.save_detail().get("fixtures", []) if f["date"] not in done and when(f["date"]) >= when(now)]
 
     def show_team(self, spot):
         """The suggested team, with one position explained."""
@@ -1193,6 +1233,7 @@ class Overlay(QWidget):
                                                  for s in self.changes if not s["close"]])]
             if close:
                 out.append(note("Too close to matter: " + ", ".join(close) + "."))
+        out += rotation.section(self.rotation, self.who, self.waiting)
         if read and read["tips"]:
             out += [head("Tactics for this opponent"), items([(t["change"] + ".", t["why"]) for t in read["tips"]])]
         if o and o["results"]:
@@ -1202,7 +1243,7 @@ class Overlay(QWidget):
             if rows:
                 out += [head(title), items([("", x) for x in rows])]
         learned = f"Player ratings were learned from {picker.LEARNED['players']} players in your save. " if picker.LEARNED and self.players[0].get("attrs") else ""
-        how = [note(learned + ("Opponent advice is based on the attributes of their likely best players. Their tactic isn't in the save." if o else ""))]
+        how = [note(learned + ("Opponent advice is based on the attributes of their likely best players. Their tactic isn't in the save." if o else ""))] + ([note(rotation.ABOUT)] if self.rotation else [])
         if a["changes"]:
             how = [head("Since the last update"), items([("", x) for x in a["changes"]])] + how
         self.xi.setHtml(ui.build(out + self.more("next.more", "what changed and how this works", how)))

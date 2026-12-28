@@ -48,6 +48,8 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Squad columns:** drag the edge of a heading to resize it. “Lock columns” stops them moving, and “Reset widths” puts them back. Both are remembered.
 
+**Rotation:** the Next match page plans the next three matches: who to rest, who should start instead, and who needs minutes (`rotation.py`). Fitness is a forecast from days between matches, stamina and past recovery, and is redone after every save. If the clock has passed a match you haven't saved, the picked team is assumed to have played it.
+
 **Contracts:** who to renew, sell or let go, from rating against the league, age, wage, value and dates (`contracts.py`). “Rejected” hides a player for about four weeks, “Not keeping” moves him to his own list. Offers are based on what similar players at league rivals earn. Hidden potential is never used.
 
 **Badges:** match ratings are solid green from 8.0, tinted green from 7.3, amber at 6.4 or less and red at 6.0 or less. Player ratings use the same scale against your league's average for the position (+1, +0.3, -0.3, -1).

@@ -144,7 +144,7 @@ def rating(p):
 
 def readiness(p):
     con = 1 if p["con"] is None else p["con"]
-    con = 1 if con >= .8 else .95 if con >= .5 else .82
+    con = float(np.interp(con, [.25, .5, .8], [.82, .95, 1]))
     sharp = .9 + .1 * (.5 if p["shp"] is None else p["shp"])
     tired = 1 if p["fatigue"] is None or p["fatigue"] >= .5 else .88
     morale = .95 + .05 * (.5 if p["mor"] is None else p["mor"])
@@ -251,7 +251,7 @@ def advise(players, game_date=None, previous=None, matches=()):
             try:
                 days = (datetime.strptime(p["expires"], "%d/%m/%Y") - datetime.strptime(game_date, "%d %b %Y")).days
                 if 0 <= days <= 200:
-                    alerts.append(f"{p['name']}'s contract ends in {days} days")
+                    alerts.append(f"{p['name']}'s contract ends in {days} day{'s' if days != 1 else ''}")
             except ValueError:
                 pass
     changes = []
