@@ -54,6 +54,8 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Formation builder:** press Formations on the Next match page, then drag positions or pick a ready-made shape to see how well your players suit it (`formation.py`). “Use this formation” makes every page work from it. FM27 itself is never changed.
 
+**Season trends:** press Season trends on the Report page for league position, results, performance and player form over the season (`trends.py`). A change is only called up or down after six matches, and when it is bigger than your matches usually vary by.
+
 **Contracts:** who to renew, sell or let go, from rating against the league, age, wage, value and dates (`contracts.py`). “Rejected” hides a player for about four weeks, “Not keeping” moves him to his own list. Offers are based on what similar players at league rivals earn. Hidden potential is never used.
 
 **Badges:** match ratings are solid green from 8.0, tinted green from 7.3, amber at 6.4 or less and red at 6.0 or less. Player ratings use the same scale against your league's average for the position (+1, +0.3, -0.3, -1).

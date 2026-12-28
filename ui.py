@@ -1,5 +1,6 @@
 """How the overlay looks: colours, the building blocks each page is made from, and the planner's pitch."""
 import html
+import math
 import re
 from pathlib import Path
 
@@ -172,6 +173,7 @@ def page():
     b = Page()
     b.document().setIndentWidth(20)
     b.setOpenLinks(False)
+    b.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # text wraps, but a rounding pixel can bring the bar up
     return b
 
 
@@ -359,6 +361,148 @@ class Badges(QStyledItemDelegate):
         q.setPen(QColor(ink))
         q.drawText(box, Qt.AlignCenter, text)
         q.restore()
+
+
+def ticks(low, high, n=4):
+    """Round numbers that cover a range."""
+    raw = max(high - low, 1e-9) / n
+    size = 10 ** math.floor(math.log10(raw))
+    step = next(k * size for k in (1, 2, 5, 10) if k * size >= raw)
+    first = math.floor(low / step + 1e-9)
+    return [round((first + i) * step, 6) for i in range(math.ceil(high / step - 1e-9) - first + 1)]
+
+
+class Trend(QWidget):
+    """One measure over the season. Hover for the match, click to open its report."""
+    chosen = Signal(int)
+    LEFT, RIGHT, TOP, FOOT = 46, 46, 40, 26
+
+    def __init__(self):
+        super().__init__()
+        self.data, self.over = None, None
+        self.setMouseTracking(True)
+        self.setFixedHeight(210)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def show_data(self, data):
+        """data: from trends.chart"""
+        self.data, self.over = data, None
+        if data:
+            every = [v for p in data["points"] for v in p["values"] if v is not None]
+            low, high = data["low"] if data["low"] is not None else min(every), data["high"] or max(every)
+            if data["flip"]:  # a league table: first, last and round places between
+                self.marks = [1] + [k for k in range(6, high - 2, 6)] + [high]
+            else:
+                self.marks = ticks(low, high if high > low else low + 1)
+            five = lambda v: [None if x is None else sum(w) / len(w) for i, x in enumerate(v) for w in [[y for y in v[max(0, i - 4):i + 1] if y is not None]]]
+            raw = [[p["values"][s] for p in data["points"]] for s in range(len(data["names"]))]
+            self.raw, self.lines = raw, [five(v) for v in raw] if data["smooth"] else raw
+        self.setVisible(bool(data))
+        self.update()
+
+    def _x(self, i):
+        n, room = len(self.data["points"]), self.width() - self.LEFT - self.RIGHT
+        return self.LEFT + room * (i / (n - 1) if n > 1 else .5)
+
+    def _y(self, v):
+        a, b = self.marks[0], self.marks[-1]
+        share = (v - a) / (b - a)
+        return self.TOP + (self.height() - self.TOP - self.FOOT) * (share if self.data["flip"] else 1 - share)
+
+    def _write(self, v):
+        return nth(int(v)) if self.data["flip"] else self.data["fmt"].format(v)
+
+    def paintEvent(self, _):
+        if not self.data:
+            return
+        q, points = QPainter(self), self.data["points"]
+        q.setRenderHint(QPainter.Antialiasing)
+        q.setPen(QPen(QColor(LINE), 1))
+        q.setBrush(QColor(PANEL))
+        q.drawRoundedRect(QRectF(.5, .5, self.width() - 1, self.height() - 1), 9, 9)
+        q.setPen(QColor(TEXT))
+        q.setFont(QFont("Bahnschrift SemiCondensed", round(12 * min(SCALE, 1.1))))
+        q.drawText(QRectF(13, 8, self.width() * .6, 20), Qt.AlignVCenter, self.data["title"])
+        small = QFont("Segoe UI Variable Text", round(8 * min(SCALE, 1.1)))
+        q.setFont(small)
+        wide = q.fontMetrics().horizontalAdvance
+        colours, right = (ACCENT, MUTED), self.width() - 13
+        if self.data["smooth"]:
+            q.setPen(QColor(MUTED))
+            q.drawText(QRectF(13 + self.width() * .28, 8, self.width() * .4, 20), Qt.AlignVCenter, "line: five-match average")
+        if len(self.data["names"]) > 1:
+            for name, colour in list(zip(self.data["names"], colours))[::-1]:
+                right -= wide(name)
+                q.setPen(QColor(TEXT))
+                q.drawText(QPointF(right, 22), name)
+                q.setPen(QPen(QColor(colour), 2))
+                q.drawLine(QPointF(right - 18, 18), QPointF(right - 5, 18))
+                right -= 32
+        for v in self.marks:
+            q.setPen(QPen(QColor(LINE), 1))
+            q.drawLine(QPointF(self.LEFT, self._y(v)), QPointF(self.width() - self.RIGHT, self._y(v)))
+            q.setPen(QColor(MUTED))
+            q.drawText(QRectF(0, self._y(v) - 8, self.LEFT - 8, 16), Qt.AlignRight | Qt.AlignVCenter, self.data["fmt"].replace(".0f", "g").replace(".2f", "g").format(v))
+        n, every = len(points), max(1, math.ceil(len(points) * 58 / max(self.width() - self.LEFT - self.RIGHT, 1)))
+        for i in range(n - 1, -1, -every):
+            q.drawText(QRectF(self._x(i) - 30, self.height() - self.FOOT + 5, 60, 16), Qt.AlignCenter, points[i]["date"][:-5])
+        if self.over is not None:
+            q.setPen(QPen(QColor(MUTED), 1))
+            q.drawLine(QPointF(self._x(self.over), self.TOP), QPointF(self._x(self.over), self.height() - self.FOOT))
+        for s in range(len(self.lines) - 1, -1, -1):  # yours last, on top
+            path, down = QPainterPath(), False
+            for i, v in enumerate(self.lines[s]):
+                if v is not None:
+                    at = QPointF(self._x(i), self._y(v))
+                    path.lineTo(at) if down else path.moveTo(at)
+                down = v is not None
+            q.setBrush(Qt.NoBrush)
+            q.setPen(QPen(QColor(colours[s]), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            q.drawPath(path)
+            for i, v in enumerate(self.raw[s]):
+                if v is not None and (n <= 25 or i == self.over):
+                    size = 5 if i == self.over else 2.5 if self.data["smooth"] else 4
+                    q.setPen(QPen(QColor(PANEL), 2 if size >= 4 else 0))
+                    q.setBrush(QColor(colours[s]))
+                    q.drawEllipse(QPointF(self._x(i), self._y(v)), size + 1, size + 1)
+        ends = sorted((self._y(v[-1]), s) for s, v in enumerate(self.lines) if v[-1] is not None)
+        if len(ends) == 2 and ends[1][0] - ends[0][0] < 14:  # keep the two labels apart
+            mid = (ends[0][0] + ends[1][0]) / 2
+            ends = [(mid - 7, ends[0][1]), (mid + 7, ends[1][1])]
+        for y, s in ends:
+            q.setPen(QColor(TEXT if s == 0 else MUTED))
+            v = self.lines[s][-1]
+            q.drawText(QRectF(self._x(n - 1) + 9, y - 8, 60, 16), Qt.AlignVCenter, f"{v:.1f}" if self.data["smooth"] and self.data["fmt"] == "{:.0f}" else self._write(v))
+
+    def tip(self, i):
+        p = self.data["points"][i]
+        values = [f"{name}: {self._write(v)}" if len(self.data["names"]) > 1 else f"{self.data['title']}: {self._write(v)}"
+                  for name, v in zip(self.data["names"], p["values"]) if v is not None]
+        return "\n".join([f"{p['name']}, {p['date'][:-5]}", *values, "Click for the report"])
+
+    def _near(self, x):
+        n = len(self.data["points"]) if self.data else 0
+        return min(range(n), key=lambda i: abs(self._x(i) - x)) if n else None
+
+    def mouseMoveEvent(self, e):
+        i = self._near(e.position().x())
+        if i != self.over:
+            self.over = i
+            self.setCursor(Qt.PointingHandCursor)
+            self.update()
+        if i is not None:
+            QToolTip.showText(e.globalPosition().toPoint(), self.tip(i), self)
+        e.accept()
+
+    def leaveEvent(self, _):
+        self.over = None
+        self.update()
+
+    def mousePressEvent(self, e):
+        i = self._near(e.position().x())
+        if i is not None:
+            self.chosen.emit(self.data["points"][i]["at"])
+        e.accept()  # don't start dragging the window
 
 
 class Pitch(QWidget):

@@ -41,6 +41,26 @@ YOUNG = {"BREAKTHROUGH_PROSPECT", "FUTURE_PROSPECT", "YOUNGSTER"}
 PROBLEMS = set()  # parts of the save this version of the reader couldn't make sense of
 
 
+def positions(fixtures, team, now):
+    """The team's league position after each of its matches, worked out from every result. now: the position today, which settles any tie.
+    -> [{date, position, points}]"""
+    done = sorted((f for f in fixtures if f.played and f.home_goals is not None), key=lambda f: f.date)
+    clubs = {t: [0, 0, 0] for f in fixtures for t in (f.home_team_id, f.away_team_id)}  # points, goal difference, goals
+    out, n = [], 0
+    for date in sorted({f.date for f in done if team in (f.home_team_id, f.away_team_id)}):
+        while n < len(done) and done[n].date <= date:
+            f, n = done[n], n + 1
+            for t, a, b in ((f.home_team_id, f.home_goals, f.away_goals), (f.away_team_id, f.away_goals, f.home_goals)):
+                c = clubs[t]
+                c[0] += 3 if a > b else a == b
+                c[1] += a - b
+                c[2] += a
+        out.append({"date": day(date), "position": 1 + sum(c > clubs[team] for c in clubs.values()), "points": clubs[team][0]})
+    if out and n == len(done):
+        out[-1]["position"] = now
+    return out
+
+
 def optional(s, name):
     """A table we can do without: after an FM27 update one may stop reading, and the rest should still import."""
     try:
@@ -206,6 +226,8 @@ def export(path, limits):
         table = next((t.rows for t in optional(s, "league_tables") if t.competition_id == main_comp and any(r.team_id == team for r in t.rows)), ())
         place = {r.team_id: r.position for r in table if r.played}
         standing = next(({"position": r.position, "of": len(table), "points": r.points, "played": r.played} for r in table if r.team_id == team), None)
+        if standing:
+            standing |= {"history": positions([f for f in s.fixtures() if f.competition_id == main_comp], team, standing["position"]), "matches": ours_in[main_comp]}
         teams = {}
         for t in optional(s, "team_match_stats"):
             if team in (t.home_team_id, t.away_team_id):

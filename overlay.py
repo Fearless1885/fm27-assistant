@@ -32,6 +32,7 @@ import scorecard
 import settings
 import subs
 import today
+import trends
 import ui
 import update
 from store import DATA, Store
@@ -113,6 +114,7 @@ class Overlay(QWidget):
         self.looking, self.wide = False, None
         self.due, self.banner, self.banner_read, self.tries = None, None, None, {}  # a match we have no report for yet
         self.rest_until, self.build_before = 0, None
+        self.season, self.measure, self.friendlies = False, "position", False  # the season page, in place of the report
         self.deals, self.pay = [], {}  # contract advice, and what similar players earn (kept until the next import)
         self.match_at, self.tried = 0, {}  # which match the report shows, and players tried in the suggested team
         self.arrived.connect(self.results_in)
@@ -228,7 +230,17 @@ class Overlay(QWidget):
         line.addWidget(self.against, 1)
         line.addWidget(self.build_btn)
         top_.setLayout(line)
-        self.pages = {"next": stack(top_, self.team, self.xi), "report": self.results, "training": self.training,
+        above, line = QWidget(), QHBoxLayout()
+        line.setContentsMargins(0, 0, 2, 0)
+        self.report_of, self.trend = QLabel(objectName="against"), ui.Trend()
+        self.trend.hide()
+        self.trend.chosen.connect(lambda i: self.show_match(i))
+        self.season_btn = QPushButton("Season trends", objectName="filter", checkable=True, clicked=self.open_season)
+        self.season_btn.setToolTip("How the season is going, match by match")
+        line.addWidget(self.report_of, 1)
+        line.addWidget(self.season_btn)
+        above.setLayout(line)
+        self.pages = {"next": stack(top_, self.team, self.xi), "report": stack(above, self.trend, self.results), "training": self.training,
                       "planner": stack(fresh, self.pitch, self.options), "contracts": self.contracts, "squad": stack(filters, tools, self.table)}
         for key, name in (("next", "Next match"), ("report", "Report"), ("training", "Training"), ("planner", "Planner"), ("contracts", "Contracts"), ("squad", "Squad")):
             self.tabs.addTab(self.pages[key], name)
@@ -567,7 +579,7 @@ class Overlay(QWidget):
         now = self.store.matches()[:1]
         played = bool(now) and (not last or now[0]["date"] != last[0]["date"])
         if played:
-            self.match_at = 0
+            self.match_at, self.season = 0, False
             self.refresh_matches()
             self.go("report")
         return played
@@ -693,6 +705,9 @@ class Overlay(QWidget):
         elif kind == "go":
             if rest == "next" and self.draft:
                 self.open_builder(False)  # the advice is about the team, not the formation being tried
+            if rest in ("report", "season") and self.season != (rest == "season"):
+                self.open_season(rest == "season")
+            rest = "report" if rest == "season" else rest
             self.go(rest)
         elif kind == "pos":
             self.go("planner")
@@ -700,11 +715,14 @@ class Overlay(QWidget):
         elif kind == "player":
             self.show_card(int(rest))
         elif kind == "match":
-            self.match_at = int(rest)
-            self.refresh_matches()
-            self.go("report")
-            self.results.verticalScrollBar().setValue(0)
+            self.show_match(int(rest))
             return
+        elif kind == "trend":
+            if rest == "friendlies":
+                self.friendlies = not self.friendlies
+            else:
+                self.measure = rest
+            self.refresh_matches()
         elif kind == "try":
             self.try_player(rest)
         elif kind == "shape":
@@ -732,7 +750,7 @@ class Overlay(QWidget):
             self.refresh_today()
         else:
             self.planner_link(kind, rest)
-        if bar and kind in ("more", "done", "ignore", "short", "out", "forget", "restore", "contract", "club", "wait", "again", "deal") or bar and url.toString().startswith("shape:move"):
+        if bar and kind in ("more", "done", "ignore", "short", "out", "forget", "restore", "contract", "club", "wait", "again", "deal", "trend") or bar and url.toString().startswith("shape:move"):
             bar.setValue(at)
 
     # today
@@ -774,7 +792,7 @@ class Overlay(QWidget):
             facts.append(("Form", span("&nbsp;".join(ui.form(ms[:6])) + also("newest first" + (f", without {missing[-1]}" if missing else "")))))
         table = detail.get("standing")
         if table and table["played"]:
-            facts.append(("League", span(f"{ui.nth(table['position'])} of {table['of']}" + also(
+            facts.append(("League", span(link(f"{ui.nth(table['position'])} of {table['of']}", "go:season", ui.TEXT) + also(
                 f"{table['points']} point{'s' if table['points'] != 1 else ''} from {table['played']} match{'es' if table['played'] != 1 else ''}"))))
         squad = [p for p in self.players if p.get("senior") and p.get("attrs")]
         if squad:
@@ -1000,7 +1018,7 @@ class Overlay(QWidget):
         self.say(msg)
 
     def match_scanned(self, sid, m, ours=None):
-        side = self.store.add_match(sid, m, ours)
+        side, self.season = self.store.add_match(sid, m, ours), False
         self.reload()
         title = f"{m['home']} {m['score'][0]}-{m['score'][1]} {m['away']}"
         if side is None:
@@ -1011,12 +1029,39 @@ class Overlay(QWidget):
         self.go("report")
 
     # report
+    def show_match(self, i):
+        self.match_at, self.season = i, False
+        self.refresh_matches()
+        self.go("report")
+        self.results.verticalScrollBar().setValue(0)
+
+    def open_season(self, on):
+        self.season = on
+        self.refresh_matches()
+        self.results.verticalScrollBar().setValue(0)
+
+    def show_season(self):
+        self.report_of.setText("Season trends")
+        standing, every = self.store.save_detail().get("standing") or {}, self.store.matches()
+        ms = trends.season(every, self.clock_date or self.game_date or every[0]["date"], self.friendlies)
+        if self.measure == "position" and not standing.get("history"):
+            self.measure = "points"
+        self.trend.show_data(trends.chart(ms, self.measure, standing) if ms else None)
+        late = [note(f"{self.waiting[-1]['opponent']} isn't in yet. Save in FM27 to add it.")] if self.waiting else []
+        self.results.setHtml(ui.build(late + trends.page(ms, standing, self.measure, self.friendlies, self.who, self.more)))
+
     def refresh_matches(self):
+        self.season_btn.setChecked(self.season and bool(self.store.matches()))
+        self.trend.hide()
+        self.report_of.setText("Match report")
         every, tactic = self.store.matches(), self.store.tactic()
         self.review, self.match_at = analysis.review(every, tactic), self.match_at if self.match_at < len(every) else 0
         ms = every[self.match_at:]  # an earlier match is reported as it looked at the time
         if not ms:
             self.results.setHtml(para("After a match, save your game in FM27 and the report appears here. You can also scan the match page."))
+            return
+        if self.season:
+            self.show_season()
             return
         m, two = ms[0], ms[:2]
         saved = self.store.latest_save()[2]
