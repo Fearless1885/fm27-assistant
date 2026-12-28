@@ -7,6 +7,7 @@ import sys
 from ctypes import wintypes
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
+from time import monotonic
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # otherwise numpy reserves about 600 MB it never uses
 import cv2
@@ -33,6 +34,8 @@ from store import DATA, Store
 from ui import grid, head, items, lead, link, muted, note, para
 
 SCAN, HIDE = 1, 2
+CALM, ALERT = 8000, 3000  # how often to look at FM27, in ms: normally, and while a match report is due
+REST = 20  # seconds to leave the game alone after a big score that wasn't the finished match
 
 
 class Job(QThread):
@@ -83,6 +86,8 @@ def scan(image=None):
 
 
 class Overlay(QWidget):
+    arrived = Signal(object)  # (save, club and results), sent from the import while it is still running
+
     def __init__(self, store):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -98,6 +103,8 @@ class Overlay(QWidget):
         self.clock_date = self.strip = self.strip_read = self.new_version = None  # the date FM27 shows, and the pixels it came from
         self.looking, self.wide = False, None
         self.due, self.banner, self.banner_read, self.tries = None, None, None, {}  # a match we have no report for yet
+        self.rest_until, self.build_before = 0, None
+        self.arrived.connect(self.results_in)
         self.unload = QTimer(self, interval=120_000, singleShot=True, timeout=self.free_reader)
 
         root = QWidget(objectName="root")
@@ -162,8 +169,16 @@ class Overlay(QWidget):
         self.table.verticalHeader().hide()
         self.table.setShowGrid(False)
         self.table.itemChanged.connect(self.corrected)
+        fresh, line = QWidget(), QHBoxLayout()
+        line.setContentsMargins(2, 0, 0, 0)
+        self.plan_from = QLabel(objectName="sub")
+        self.plan_btn = QPushButton("Update suggestions", clicked=self.update_suggestions)
+        self.plan_btn.setToolTip("Look through the player database in your latest save again")
+        line.addWidget(self.plan_from, 1)
+        line.addWidget(self.plan_btn)
+        fresh.setLayout(line)
         self.pages = {"next": stack(self.against, self.team, self.xi), "report": self.results, "training": self.training,
-                      "planner": stack(self.pitch, self.options), "squad": stack(self.table)}
+                      "planner": stack(fresh, self.pitch, self.options), "squad": stack(self.table)}
         for key, name in (("next", "Next match"), ("report", "Report"), ("training", "Training"), ("planner", "Planner"), ("squad", "Squad")):
             self.tabs.addTab(self.pages[key], name)
         self.body = QBoxLayout(QBoxLayout.TopToBottom)
@@ -248,7 +263,8 @@ class Overlay(QWidget):
     def apply_look(self):
         self.resize(round(self.width() * self.options_set["text"] / ui.SCALE), self.height())  # bigger text needs a wider window
         ui.set_scale(self.options_set["text"])
-        self.setStyleSheet(ui.scaled(ui.STYLE))
+        ui.set_theme(self.options_set["theme"])
+        self.setStyleSheet(ui.scaled(ui.style()))
         self.table.verticalHeader().setDefaultSectionSize(round(31 * ui.SCALE))
         self.setWindowOpacity(self.options_set["opacity"])
         # Off top it is an ordinary window with a taskbar button, so it can't get lost behind others.
@@ -260,7 +276,7 @@ class Overlay(QWidget):
 
     def open_settings(self):
         self.settings = settings.Window(self, self.options_set, update.VERSION, saves.reader_version())
-        self.settings.setStyleSheet(ui.scaled(ui.STYLE))
+        self.settings.setStyleSheet(ui.scaled(ui.style()))
         self.settings.saved.connect(self.settings_saved)
         self.settings.update_reader.connect(self.update_reader)
         self.settings.update_app.connect(self.update_app)
@@ -338,7 +354,7 @@ class Overlay(QWidget):
 
     # FM27's own date, read from its top bar between saves
     def watch_clock(self):
-        self.clock_timer = QTimer(self, interval=8000, timeout=self.look)
+        self.clock_timer = QTimer(self, interval=CALM, timeout=self.look)
         self.clock_timer.start()
 
     def look(self):
@@ -370,7 +386,8 @@ class Overlay(QWidget):
             self.strip_read, self.looking = strip, True
             self.unload.start()
             self.start(lambda: reader.read_clock(strip), self.clock_read, self.look_failed)
-        elif self.due and paused and not same(banner, self.banner_read) and self.tries.get(self.due["date"], 0) < 6:
+        elif (self.due and paused and not same(banner, self.banner_read) and self.tries.get(self.due["date"], 0) < 12
+                and monotonic() >= self.rest_until):
             self.banner_read, self.looking = banner, True
             self.unload.start()
 
@@ -388,6 +405,7 @@ class Overlay(QWidget):
         if not result or not f:
             return
         self.tries[f["date"]] = self.tries.get(f["date"], 0) + 1
+        self.rest_until = monotonic() + REST
         img, build, page = result
         m = page["detail"] if page["kind"] == "match" else None
         if not m or m["date"] not in (None, f["date"]) or len(m["stats"]) < 5:
@@ -427,12 +445,12 @@ class Overlay(QWidget):
     def watch(self, folder=None):
         """Import whenever a save finishes writing (unchanged between two looks)."""
         self.save_folder = folder
-        self.timer = QTimer(self, interval=4000, timeout=self.check_save)
+        self.timer = QTimer(self, interval=1000, timeout=self.check_save)
         self.timer.start()
 
     def check_save(self):
         found = saves.newest(self.save_folder)
-        if found and found == self.seen_save and found != self.last_save:
+        if found and found == self.seen_save and found != self.last_save and not saves.writing(found[0]):
             self.import_save(found)
         self.seen_save = found
 
@@ -447,7 +465,40 @@ class Overlay(QWidget):
         self.import_btn.setEnabled(False)
         self.say(f"Importing {found[0].stem}…")
         limits = {k: self.options_set[k] for k in ("budget", "wage_room")}
-        self.start(lambda: (found[0], saves.read(found[0], getattr(self, "snapshots", None), limits)), self.imported, self.import_failed)
+        self.start(lambda: (found[0], saves.read(found[0], getattr(self, "snapshots", None), limits,
+                                                         early=lambda data: self.arrived.emit((found[0], data)))), self.imported, self.import_failed)
+
+    def update_suggestions(self):
+        """Import a newer save if there is one. Otherwise work the suggestions out again, and say why nothing newer can appear."""
+        found = saves.newest(getattr(self, "save_folder", None))
+        if not self.import_btn.isEnabled():
+            self.say("Already reading your save. The suggestions will update in a few seconds.")
+        elif found and found != self.last_save:
+            self.import_save(found)
+        else:
+            self.reload()
+            self.say(f"Suggestions match your {self.game_date} save. Save in FM27 to bring in anything newer." if self.game_date else
+                     "Import a save first.")
+
+    def results_in(self, result):
+        """The club and its results are read: show them now. The player database follows a few seconds later."""
+        path, data = result
+        self.build_before = self.store.last_build()
+        if self.show_results(path, data):
+            self.say(f"New result against {self.store.matches()[0]['opponent']}. Still reading the player database…")
+
+    def show_results(self, path, data):
+        """-> True if a match has been played since the last import, in which case its report is now open"""
+        last = self.store.matches()[:1]
+        self.store.import_save(data, saves.career(path))
+        if data.get("market"):
+            self.store.save_market(saves.career(path), data["market"])
+        self.reload()
+        now = self.store.matches()[:1]
+        played = bool(now) and (not last or now[0]["date"] != last[0]["date"])
+        if played:
+            self.go("report")
+        return played
 
     def import_failed(self, msg):
         self.import_btn.setEnabled(True)
@@ -456,17 +507,12 @@ class Overlay(QWidget):
     def imported(self, result):
         path, data = result
         self.import_btn.setEnabled(True)
-        last, before = self.store.matches()[:1], self.store.last_build()
-        self.store.import_save(data, saves.career(path))
-        if data.get("market"):
-            self.store.save_market(saves.career(path), data["market"])
+        before, self.build_before = self.build_before or self.store.last_build(), None
+        played = self.show_results(path, data)
         size, problems, build = len(data["players"]), data.get("problems"), data["build"]
         del data, result
-        self.reload()
-        now = self.store.matches()[:1]
-        if now and (not last or now[0]["date"] != last[0]["date"]):  # a match has been played: show its report
-            self.go("report")
-            self.say(f"New result against {now[0]['opponent']}. The report, next match and training pages are up to date.")
+        if played:
+            self.say(f"New result against {self.store.matches()[0]['opponent']}. The report, next match and training pages are up to date.")
         else:
             self.say(f"Up to date with your {self.game_date} save ({size} players).")
         if problems:
@@ -494,6 +540,8 @@ class Overlay(QWidget):
         gone = lambda d: d in done or bool(self.clock_date) and when(d) < when(self.clock_date)
         due = [f for f in detail.get("fixtures", []) if f["date"] not in done and self.clock_date and when(f["date"]) <= when(self.clock_date)]
         self.due = due[-1] if due else None
+        if hasattr(self, "clock_timer"):
+            self.clock_timer.setInterval(ALERT if self.due else CALM)
         self.waiting = [f for f in detail.get("fixtures", []) if f["date"] not in done and gone(f["date"])]
         if db:
             shape, ms = picker.shape_from(players)[0], self.store.matches()
@@ -532,6 +580,7 @@ class Overlay(QWidget):
         scorecard.record(self.store, self.model_path)
         self.load_latest()
         self.show_position(self.position if any(n["slot"] == self.position for n in self.plan) else self.plan[0]["slot"] if self.plan else None)
+        self.plan_from.setText(f"From your {date} save" if date else "")
         self.sub.setText(f"{detail['club']}, {self.clock_date or date}" if detail else "")
         self.refresh_today()
         self.show_card(self.card_uid)

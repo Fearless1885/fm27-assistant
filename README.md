@@ -24,7 +24,7 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Second screen:** the screen icon moves the window to your other screen and opens it out, with Today, the pages and the player card side by side. Any window at least 1,050 wide does the same. Size and place are remembered.
 
-**Between saves:** every 8 seconds the overlay looks at the date in FM27's top bar, and reads it only when it has changed. Once a match has passed it moves on to the next opponent and asks you to save. While a match has no report, it also watches for FM27's match page: leave it open for about 30 seconds and the report is read from the screen. Everything else (squads, signings, injuries) only comes from a save. Turn this off in Settings.
+**Between saves:** every 8 seconds (3 while a match has no report) the overlay looks at the date in FM27's top bar, and reads it only when it has changed. Once a match has passed it moves on to the next opponent and asks you to save. While a match has no report, it also watches for FM27's match page: leave it open for about 15 seconds and the report is read from the screen. Everything else (squads, signings, injuries) only comes from a save. Turn this off in Settings.
 
 **Colours:** green is good, amber is something to watch, red is a problem, blue is a link or something of yours. Anything ordinary stays grey or white.
 
@@ -38,13 +38,15 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Shortlist:** under each suggestion in Planner, Compare shows him beside your current starter, Copy name puts his name on the clipboard for FM27's search, Shortlist keeps track of him, and Rule out brings up the next best option. Marks are kept per career.
 
+**Update suggestions:** the button at the top of the Planner imports a newer save if there is one. If not, it works the suggestions out again.
+
 **Turned down:** “Rejected contract” and “Club won't sell” set a player aside for about 30 in-game days (`WAIT` in `today.py`), then he is suggested again and Today reminds you. The date is a guess you can move by a week at a time: the save doesn't hold the real one. Suggestions also show when you have a live bid in.
 
 **Training changes** name a date and a session (1 to 3, top to bottom on FM27's Training screen). They avoid match days and the days either side, use a rest slot first, and otherwise only replace sessions the save doesn't name.
 
 **Progress:** Training compares visible attributes with your oldest save between 3 weeks and 4 months back. Young players are called out for not improving only after 8 weeks.
 
-**Settings (gear icon):** text size, opacity, your own transfer and wage limits, ages to sign and loans. Saved in `data\settings.json`.
+**Settings (gear icon):** dark or light colours, text size, opacity, your own transfer and wage limits, ages to sign and loans. Saved in `data\settings.json`.
 
 **After an FM27 update:** if the save can't be read, or only partly, the overlay says so. Settings has “Check for an update”, which installs the newest fmsave from PyPI, tests it on your save, and goes back to the old version if it reads less.
 

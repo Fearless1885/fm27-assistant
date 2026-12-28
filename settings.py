@@ -6,13 +6,15 @@ from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QPushButton, QSlider, QSpinBox,
                                QVBoxLayout)
 
-DEFAULTS = {"text": 1.0, "opacity": 1.0, "budget": None, "wage_room": None, "min_age": 17, "max_age": 36, "loans": True, "on_top": True,
+DEFAULTS = {"theme": "dark", "text": 1.0, "opacity": 1.0, "budget": None, "wage_room": None, "min_age": 17, "max_age": 36, "loans": True, "on_top": True,
             "clock": True, "place": None}
 SIZES = {"Small": .9, "Normal": 1.0, "Large": 1.12, "Extra large": 1.25}
 
 
 def _valid(k, v):
     number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    if k == "theme":
+        return v in ("dark", "light")
     if k in ("loans", "on_top", "clock"):
         return isinstance(v, bool)
     if k == "place":
@@ -60,6 +62,9 @@ class Window(QDialog):
         form = QFormLayout()
         form.setHorizontalSpacing(18)
         form.setVerticalSpacing(10)
+        self.theme = QComboBox()
+        self.theme.addItems(["Dark", "Light"])
+        self.theme.setCurrentText(values["theme"].capitalize())
         self.text = QComboBox()
         self.text.addItems(SIZES)
         self.text.setCurrentText(min(SIZES, key=lambda s: abs(SIZES[s] - values["text"])))
@@ -76,7 +81,7 @@ class Window(QDialog):
         self.on_top = QCheckBox("Keep on top of other windows", checked=values["on_top"])
         self.clock = QCheckBox("Follow FM27's date between saves", checked=values["clock"])
         self.clock.setToolTip("Reads only the clock in FM27's top bar, so the next opponent moves on as soon as a match has passed")
-        for label, w in (("Text size", self.text), ("Opacity", self.opacity), ("Window", self.on_top), ("", self.clock), ("Transfer budget", self.budget),
+        for label, w in (("Colours", self.theme), ("Text size", self.text), ("Opacity", self.opacity), ("Window", self.on_top), ("", self.clock), ("Transfer budget", self.budget),
                          ("Spare wages a week", self.wage_room), ("Ages to sign", ages), ("", self.loans)):
             form.addRow(label, w)
         self.app = QLabel(f"Assistant {version}")
@@ -110,7 +115,7 @@ class Window(QDialog):
     def values(self):
         money = lambda b: None if b.value() < 0 else b.value()
         low, high = sorted((self.min_age.value(), self.max_age.value()))
-        return {"text": SIZES[self.text.currentText()], "opacity": self.opacity.value() / 100, "budget": money(self.budget),
+        return {"theme": self.theme.currentText().lower(), "text": SIZES[self.text.currentText()], "opacity": self.opacity.value() / 100, "budget": money(self.budget),
                 "wage_room": money(self.wage_room), "min_age": low, "max_age": high, "loans": self.loans.isChecked(),
                 "on_top": self.on_top.isChecked(), "clock": self.clock.isChecked()}
 

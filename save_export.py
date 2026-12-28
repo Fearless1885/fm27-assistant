@@ -1,10 +1,11 @@
-"""Reads an FM27 save and prints what the assistant needs as JSON. Runs in its own Python (3.13, with fmsave).
+"""Reads an FM27 save and prints what the assistant needs as two lines of JSON: the club and its results, then the player database. Runs in its own Python (3.13, with fmsave).
 
 usage: save_export.py SAVE SNAPSHOT_DIR
 Hidden values (exact ability, potential, personality, consistency and so on) never go into the JSON. They are only
 kept in the snapshot, for training models later.
 """
 import dataclasses
+import gc
 import gzip
 import json
 import sys
@@ -137,7 +138,12 @@ def market(s, everyone, club_uid, team, league_comp, hurt, limits):
             "rivals": [facts(p) | {"team": p.team_id} for p in everyone if p.team_id in rivals and p.attributes and p.positions]}
 
 
+def values(record):
+    return [getattr(record, f.name) for f in dataclasses.fields(record)] if record else None
+
+
 def export(path, limits):
+    """Yields the club and its results, then the player database, then the snapshot for training, so nobody waits for what comes later."""
     with fmsave.open(path) as s:
         club = next(iter(s.managed_clubs()), None)
         if club is None:
@@ -229,36 +235,39 @@ def export(path, limits):
                                                               else "Other" for c in d.sessions]} for d in w.days]}
                  for w in (training.weeks if training else ())
                  if w.week_start and today - timedelta(days=6) <= w.week_start <= today + timedelta(days=13)]
+        yield {"club": club.club_name, "game_date": day(today), "build": s.info.build,
+               "tactic": {"formation": tactic.name.split(" - ")[0], "mentality": tactic.mentality.label.name.replace("_", " ").capitalize(),
+                          "instructions": {}} if tactic else None,
+               "players": players, "matches": matches, "fixtures": [f for _, f in sorted(coming, key=lambda t: t[0])[:5]], "training": weeks}
+        yield {"market": try_market(s, everyone, club.club_uid, team, main_comp, long_term, limits)}
         snapshot = {"game_date": today.isoformat(), "build": s.info.build,
                     "players": [{"uid": p.uid, "name": p.name, "age": p.age, "height": p.height_cm, "club": p.club_uid,
                                  "team": p.team_id, "ca": p.ability.current if p.ability else None,
                                  "pa": p.ability.potential if p.ability else None,
-                                 "positions": list(dataclasses.asdict(p.positions).values()) if p.positions else None,
-                                 "attrs": list(dataclasses.asdict(p.attributes).values()) if p.attributes else None,
-                                 "personality": list(dataclasses.asdict(p.personality).values()) if p.personality else None,
+                                 "positions": values(p.positions),
+                                 "attrs": values(p.attributes),
+                                 "personality": values(p.personality),
                                  "feet": [p.left_foot, p.right_foot], "condition": p.raw_condition,
                                  "sharpness": p.raw_match_sharpness, "morale": p.raw_morale} for p in everyone]}
         for name in ("player_season_stats", "team_match_stats", "player_match_stats"):
             snapshot[name] = [{f.name: getattr(r, f.name) for f in dataclasses.fields(r) if f.name != "unknown"}
                               for r in optional(s, name)]
-        return {"club": club.club_name, "game_date": day(today), "build": s.info.build,
-                "tactic": {"formation": tactic.name.split(" - ")[0], "mentality": tactic.mentality.label.name.replace("_", " ").capitalize(),
-                           "instructions": {}} if tactic else None,
-                "players": players, "matches": matches, "fixtures": [f for _, f in sorted(coming, key=lambda t: t[0])[:5]],
-                "training": weeks, "market": try_market(s, everyone, club.club_uid, team, main_comp, long_term, limits)}, snapshot
+        yield snapshot
 
 
 if __name__ == "__main__":
     warnings.simplefilter("ignore")
     sys.stdout.reconfigure(encoding="utf-8")
+    gc.disable()  # millions of small records and no loops to collect: checking for them is a tenth of the run
     try:
-        result, snap = export(sys.argv[1], json.loads(sys.argv[3]) if len(sys.argv) > 3 else {})
+        parts = export(sys.argv[1], json.loads(sys.argv[3]) if len(sys.argv) > 3 else {})
+        for _ in range(2):
+            print(json.dumps(next(parts) | {"problems": sorted(PROBLEMS)}, ensure_ascii=False), flush=True)
+        snap = next(parts)
     except (fmsave.FmSaveError if hasattr(fmsave, "FmSaveError") else Exception, ValueError, OSError) as e:
         sys.exit(f"{type(e).__name__}: {e}")
     folder = Path(sys.argv[2])
     folder.mkdir(parents=True, exist_ok=True)
     if not PROBLEMS & {"player season stats", "team match stats", "player match stats"}:  # don't train on, or replace a good one with, half a snapshot
         with gzip.open(folder / f"{snap['game_date']}.json.gz", "wt", encoding="utf-8", compresslevel=5) as f:
-            json.dump(snap, f, default=str, separators=(",", ":"))
-    result["problems"] = sorted(PROBLEMS)
-    json.dump(result, sys.stdout, ensure_ascii=False)
+            f.write(json.dumps(snap, default=str, separators=(",", ":")))

@@ -3,26 +3,41 @@ import html
 import re
 
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QTableWidgetItem, QTextBrowser, QWidget
 
-BACK, PANEL, LINE, TEXT, MUTED, ACCENT = "#0f1319", "#181e27", "#2a3340", "#edf1f6", "#9ba7b7", "#82b4e8"  # blue only for things you can click or that are yours
-GOOD, FAIR, POOR = "#5fc394", "#e0b955", "#e07f70"  # good, watch, problem. Anything ordinary stays grey
+THEMES = {  # blue only for things you can click or that are yours; good, watch and problem colours; anything ordinary stays grey
+    "dark": dict(BACK="#0f1319", PANEL="#181e27", LINE="#2a3340", TEXT="#edf1f6", MUTED="#9ba7b7", ACCENT="#82b4e8", GOOD="#5fc394", FAIR="#e0b955",
+                 POOR="#e07f70", OFF="#667080", MARKED="#35506a", ROW_ON="#2a3746", GRASS="#121a1d", BOX_ON="#2a3440"),
+    "light": dict(BACK="#f1f4f7", PANEL="#ffffff", LINE="#d3dae2", TEXT="#1b2430", MUTED="#566274", ACCENT="#1c5fa8", GOOD="#18744a", FAIR="#855c00",
+                  POOR="#b23c2b", OFF="#98a2b0", MARKED="#bcd5ef", ROW_ON="#dbe7f4", GRASS="#e6eee9", BOX_ON="#dbe7f4")}
+
+
+def set_theme(name):
+    globals().update(THEMES[name])
+    if QGuiApplication.instance():  # tick boxes, menus and sliders are drawn by Qt itself
+        QGuiApplication.styleHints().setColorScheme(Qt.ColorScheme.Light if name == "light" else Qt.ColorScheme.Dark)
+
+
+set_theme("dark")
 BODY, HEAD = "'Segoe UI Variable Text', 'Segoe UI'", "'Bahnschrift SemiCondensed', 'Bahnschrift', 'Segoe UI Semibold'"  # both come with Windows
-STYLE = f"""
+
+
+def style():
+    return f"""
 #root {{ background: {BACK}; border: 1px solid {LINE}; border-top: 2px solid {ACCENT}; border-radius: 8px; }}
 * {{ color: {TEXT}; font: 10pt {BODY}; }}
 #title {{ font: 15pt {HEAD}; }} #sub, #status {{ color: {MUTED}; font-size: 9pt; }}
 QPushButton {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 5px; padding: 5px 12px; }}
-QPushButton:hover {{ background: {LINE}; }} QPushButton:pressed {{ background: {BACK}; }} QPushButton:disabled {{ color: #667080; }}
+QPushButton:hover {{ background: {LINE}; }} QPushButton:pressed {{ background: {BACK}; }} QPushButton:disabled {{ color: {OFF}; }}
 #icon {{ font: 9pt 'Segoe Fluent Icons', 'Segoe MDL2 Assets'; background: transparent; border: 0; padding: 7px 8px; color: {MUTED}; }}
 #icon:hover {{ background: {LINE}; color: {TEXT}; }}
 QTabWidget::pane {{ border: 0; border-top: 1px solid {LINE}; }}
 QTabBar::tab {{ background: transparent; font: 12pt {HEAD}; padding: 7px 11px; color: {MUTED}; border-bottom: 2px solid transparent; }}
 QTabBar::tab:hover {{ color: {TEXT}; }} QTabBar::tab:selected {{ color: {TEXT}; border-bottom: 2px solid {ACCENT}; }}
-QTextBrowser {{ background: transparent; border: 0; padding: 0; selection-background-color: #35506a; }}
+QTextBrowser {{ background: transparent; border: 0; padding: 0; selection-background-color: {MARKED}; }}
 QTableWidget {{ background: transparent; alternate-background-color: {PANEL}; border: 0; outline: 0;
-  selection-background-color: #2a3746; selection-color: {TEXT}; }}
+  selection-background-color: {ROW_ON}; selection-color: {TEXT}; }}
 QTableWidget::item {{ padding: 0 6px; border: 0; }}
 QHeaderView {{ background: transparent; }}
 QHeaderView::section {{ background: {BACK}; color: {MUTED}; font: 10pt {HEAD}; border: 0; border-bottom: 1px solid {LINE}; padding: 7px 6px; }}
@@ -36,6 +51,8 @@ QScrollBar:vertical {{ background: transparent; width: 8px; }} QScrollBar::handl
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }} QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QToolTip {{ background: {PANEL}; color: {TEXT}; border: 1px solid {LINE}; padding: 4px; }}
 """
+
+
 SCALE = 1.0  # text size, from the settings
 
 
@@ -144,8 +161,8 @@ def note(text):
     return f"<p style='color:{MUTED}; font-size:9pt; margin:8px 2px 8px 2px; line-height:120%'>{esc(text)}</p>"
 
 
-def link(text, target, colour=ACCENT):
-    return f"<a href='{target}' style='color:{colour}; text-decoration:none'>{esc(text)}</a>"
+def link(text, target, colour=None):
+    return f"<a href='{target}' style='color:{colour or ACCENT}; text-decoration:none'>{esc(text)}</a>"
 
 
 def nth(k):
@@ -221,7 +238,7 @@ class Pitch(QWidget):
         q.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
         q.setPen(QPen(QColor(LINE), 1))
-        q.setBrush(QColor("#121a1d"))
+        q.setBrush(QColor(GRASS))
         q.drawRoundedRect(QRectF(.5, .5, w - 1, h - 1), 6, 6)
         q.setBrush(Qt.NoBrush)
         q.drawLine(0, h // 2, w, h // 2)
@@ -232,7 +249,7 @@ class Pitch(QWidget):
             r = self._box(x, y)
             on = n["key"] == self.selected
             q.setPen(QPen(QColor(TEXT if on else LINE), 1.5 if on else 1))
-            q.setBrush(QColor("#2a3440" if on else PANEL))
+            q.setBrush(QColor(BOX_ON if on else PANEL))
             q.drawRoundedRect(r, 4, 4)
             q.fillRect(QRectF(r.x() + 1, r.y() + 5, 3, r.height() - 10), QColor(n["edge"]))
             q.setPen(QColor(TEXT))

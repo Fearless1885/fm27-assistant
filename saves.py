@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from ctypes import wintypes
 from datetime import date
 from pathlib import Path
@@ -110,28 +111,61 @@ def update_reader(save):
     return f"Updated the save reader from {old} to {new}."
 
 
-def read(path, snapshots=None, limits=None):
+def writing(path):
+    """Is FM27 still busy with this file? Windows refuses to share a file for reading only while someone has it open for writing."""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    h = k.CreateFileW(str(path), 0x80000000, 1, None, 3, 0, None)  # read, sharing reads only, must exist
+    if h == wintypes.HANDLE(-1).value:
+        return ctypes.get_last_error() == 32  # sharing violation
+    k.CloseHandle(h)
+    return False
+
+
+def _check(data):
+    if len(data["players"]) < 11 or any(not 1 <= v <= 20 for p in data["players"] for v in p["attrs"].values()):
+        raise SaveError("The save opened but its data looks wrong, probably because of an FM27 update. Nothing was imported. Open Settings and check for a "
+                        "save reader update.")
+
+
+def read(path, snapshots=None, limits=None, early=None):
+    """early: called with the club and its results as soon as they are read, well before the player database."""
     if not READER.exists():
         raise SaveError("Save import isn't set up on this PC. See README.md.")
     name = re.sub(r"[^\w\- ]", "_", career(path))
     with tempfile.TemporaryDirectory(prefix="fm27-", ignore_cleanup_errors=True) as tmp:
-        copy = Path(tmp) / "save.fm"
+        copy, data, late = Path(tmp) / "save.fm", {}, threading.Event()
         try:
             shutil.copyfile(path, copy)  # FM27 can carry on using the original
-            r = subprocess.run([str(READER), str(SCRIPT), str(copy), str(snapshots or HOME / "data" / "snapshots" / name),
-                                json.dumps(limits or {})],
-                               capture_output=True, timeout=180, creationflags=subprocess.CREATE_NO_WINDOW,
-                               env=os.environ | {"PYTHONIOENCODING": "utf-8"})
-        except subprocess.TimeoutExpired:
-            raise SaveError("Reading the save took too long, so I stopped.")
+            with open(Path(tmp) / "errors.txt", "w+b") as errors:
+                r = subprocess.Popen([str(READER), str(SCRIPT), str(copy), str(snapshots or HOME / "data" / "snapshots" / name), json.dumps(limits or {})],
+                                     stdout=subprocess.PIPE, stderr=errors, creationflags=subprocess.CREATE_NO_WINDOW,
+                                     env=os.environ | {"PYTHONIOENCODING": "utf-8"})
+                stop = threading.Timer(180, lambda: (late.set(), r.kill()))
+                stop.start()
+                try:
+                    for line in r.stdout:
+                        first = not data
+                        data |= json.loads(line)
+                        if first:
+                            _check(data)
+                            if early:
+                                early(dict(data))
+                    r.wait()
+                finally:
+                    stop.cancel()
+                    r.kill()  # does nothing once it has finished
+                    r.wait()
+                    r.stdout.close()
+                errors.seek(0)
+                lines = errors.read().decode("utf-8", "replace").strip().splitlines()
         except OSError as e:
             raise SaveError(f"Couldn't open the save: {e.strerror or e}")
-    if r.returncode:
-        lines = r.stderr.decode("utf-8", "replace").strip().splitlines()
+    if late.is_set():
+        raise SaveError("Reading the save took too long, so I stopped.")
+    if r.returncode or "market" not in data:
         raise SaveError(f"Couldn't read the save. If FM27 has just updated, open Settings and check for a save reader update. "
                         f"{lines[-1][:200] if lines else ''}")
-    data = json.loads(r.stdout)
-    if len(data["players"]) < 11 or any(not 1 <= v <= 20 for p in data["players"] for v in p["attrs"].values()):
-        raise SaveError("The save opened but its data looks wrong, probably because of an FM27 update. Nothing was imported. Open Settings and check for a "
-                        "save reader update.")
     return data
