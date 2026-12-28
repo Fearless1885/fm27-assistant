@@ -12,7 +12,7 @@ WAIT = 30  # in-game days before trying again after a refusal. A rough guess: th
 REFUSED = {"contract": "Rejected your contract", "club": "His club said no"}
 
 
-def advice(changes, opponent, sessions, notes, plan, marks, retry=()):
+def advice(changes, opponent, sessions, notes, plan, marks, retry=(), deals=()):
     """Everything worth doing, most urgent first. -> [{key, kind, title, why, go, colour}]
     Keys for match advice name the match, so marking one only hides it for that match."""
     out, game = [], (opponent or {}).get("date", "")
@@ -23,6 +23,8 @@ def advice(changes, opponent, sessions, notes, plan, marks, retry=()):
     for s in [s for s in changes if not s["close"]][:2]:
         add(f"{game}|swap|{s['in']}|{s['out']}", "Team", f"Start {s['in']} for {s['out']}, {s['slot']}", s["why"] + ".", "go:next",
             ui.POOR if "injured" in s["why"] else ui.FAIR)
+    for d in [d for d in deals if d["group"] == "now" and d["urgent"]][:2]:
+        add(f"deal|{d['uid']}", "Contracts", f"Decide on {d['name']}", d["text"], "go:contracts", ui.POOR)
     for t in ((opponent or {}).get("read") or {}).get("tips", [])[:1]:
         add(f"{game}|tip|{t['change']}", "Tactics", t["change"], t["why"], "go:next")
     for s in sessions[:1]:
@@ -30,6 +32,8 @@ def advice(changes, opponent, sessions, notes, plan, marks, retry=()):
     for n in notes[:1]:
         title, _, why = n.partition(": " if ": " in n else ". ")
         add(f"note|{title}", "Fitness" if "minutes" in n else "Training", title, why, "go:training", ui.FAIR)
+    for d in [d for d in deals if d["group"] == "now" and not d["urgent"]][:1]:
+        add(f"deal|{d['uid']}", "Contracts", f"Open contract talks with {d['name']}", d["text"], "go:contracts", ui.FAIR)
     for uid, m in list(retry)[:2]:
         slot = next((n["slot"] for n in plan for t in n["signings"] + n["loans"] if t["uid"] == uid), None)
         add(f"retry|{uid}|{m['until']}", "Signings", f"Try {m['name']} again", f"{REFUSED[m['status']]} on {m['since']}. Your reminder was for {m['until']}.",
@@ -68,7 +72,7 @@ def rows(todo, start=0):
     return out
 
 
-def card(p, shape, levels, rivals, matches, moved):
+def card(p, shape, levels, rivals, matches, moved, deal=None):
     """Everything about one of our players. rivals: {code: average attributes in the league}"""
     code, now = picker.best_role(p, shape)
     level = lambda c: f"league average {levels[c]:.1f}" if levels and c in levels else ""
@@ -86,7 +90,11 @@ def card(p, shape, levels, rivals, matches, moved):
     facts.append(("Match sharpness", tint(f"{p['sharpness'] // 100}%", band(p["sharpness"], 10001, 7000)), ""))
     if p["mor"] is not None:
         facts.append(("Morale", tint("Good" if p["mor"] >= .6 else "Fair" if p["mor"] >= .45 else "Poor", band(p["mor"], 2, .45)), ""))
-    facts.append(("Contract", p["expires"] or "?", f"£{int(p['wage']):,} a week" if p["wage"] else ""))
+    d = p.get("deal") or {}
+    if d.get("loan_from"):
+        facts.append(("On loan from", d["loan_from"], ""))
+    else:
+        facts.append(("Contract", p["expires"] or "?", f"£{int(p['wage']):,} a week" if p["wage"] else "trial" if d.get("trial") else ""))
     out.append(grid([(muted(a), b, muted(c)) for a, b, c in facts], None, (), (140, None, None)))
     if code and code in rivals:
         w = (picker.LEARNED or {}).get("weights", {}).get(code) or picker.WEIGHTS[code]
@@ -99,6 +107,8 @@ def card(p, shape, levels, rivals, matches, moved):
             out.append(f"<p style='margin:0 0 4px 0'><b>Weaknesses</b> {ui.esc(say(worst))}.</p>")
     if code and code in rivals:
         out += [f"<p style='margin:10px 0 2px 0'><b>What matters most at {picker.SLOT[code]}</b></p>", attribute_bars(p["attrs"], rivals[code], key[:9])]
+    if deal:
+        out.append(para(("Contract advice:", deal["text"])))
     if moved and (moved["up"] or moved["down"]):
         out.append(f"<p style='margin:0 0 4px 0'><b>Recently</b> {ui.esc(', '.join(moved['up'] + moved['down']))}.</p>")
     t = p.get("retrain")

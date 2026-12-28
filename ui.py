@@ -65,7 +65,7 @@ QPushButton:checked {{ background: {SOFT}; border-color: {SOFT}; color: {ACCENT}
 #icon:hover {{ background: {RAISED}; color: {TEXT}; }}
 QTabWidget::pane {{ border: 0; }}
 QTabBar {{ qproperty-drawBase: 0; }}
-QTabBar::tab {{ background: transparent; font: 12pt {HEAD}; padding: 5px 11px; margin: 0 3px 4px 0; color: {MUTED}; border-radius: 6px; }}
+QTabBar::tab {{ background: transparent; font: 12pt {HEAD}; padding: 5px 8px; margin: 0 2px 4px 0; color: {MUTED}; border-radius: 6px; }}
 QTabBar::tab:hover {{ color: {TEXT}; background: {RAISED}; }} QTabBar::tab:selected {{ color: {ACCENT}; background: {SOFT}; }}
 QTextBrowser {{ background: transparent; border: 0; padding: 0; selection-background-color: {MARKED}; }}
 QTableWidget {{ background: {PANEL}; alternate-background-color: {RAISED}; border: 1px solid {LINE}; border-radius: 8px; outline: 0;

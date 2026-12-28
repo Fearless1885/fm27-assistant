@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QApplication, QBoxLayout, QButtonGroup, QHBoxLayo
 import analysis
 import capture
 import coach
+import contracts
 import market
 import picker
 import reader
@@ -108,6 +109,7 @@ class Overlay(QWidget):
         self.looking, self.wide = False, None
         self.due, self.banner, self.banner_read, self.tries = None, None, None, {}  # a match we have no report for yet
         self.rest_until, self.build_before = 0, None
+        self.deals, self.pay = [], {}  # contract advice, and what similar players earn (kept until the next import)
         self.match_at, self.tried = 0, {}  # which match the report shows, and players tried in the suggested team
         self.arrived.connect(self.results_in)
         self.unload = QTimer(self, interval=120_000, singleShot=True, timeout=self.free_reader)
@@ -152,10 +154,11 @@ class Overlay(QWidget):
         self.card.setObjectName("card")
         self.card.hide()
         self.results, self.xi, self.training = ui.page(), ui.page(), ui.page()
+        self.contracts = ui.page()
         self.pitch, self.options, self.team, self.against = ui.Pitch(), ui.page(), ui.Pitch(), QLabel(objectName="against")
         self.pitch.chosen.connect(self.show_position)
         self.team.chosen.connect(self.show_team)
-        for page in (self.today, self.card, self.results, self.xi, self.training, self.options):
+        for page in (self.today, self.card, self.results, self.xi, self.training, self.contracts, self.options):
             page.anchorClicked.connect(self.follow)
 
         def stack(*parts):
@@ -214,8 +217,8 @@ class Overlay(QWidget):
         line.addWidget(self.plan_btn)
         fresh.setLayout(line)
         self.pages = {"next": stack(self.against, self.team, self.xi), "report": self.results, "training": self.training,
-                      "planner": stack(fresh, self.pitch, self.options), "squad": stack(filters, tools, self.table)}
-        for key, name in (("next", "Next match"), ("report", "Report"), ("training", "Training"), ("planner", "Planner"), ("squad", "Squad")):
+                      "planner": stack(fresh, self.pitch, self.options), "contracts": self.contracts, "squad": stack(filters, tools, self.table)}
+        for key, name in (("next", "Next match"), ("report", "Report"), ("training", "Training"), ("planner", "Planner"), ("contracts", "Contracts"), ("squad", "Squad")):
             self.tabs.addTab(self.pages[key], name)
         self.body = QBoxLayout(QBoxLayout.TopToBottom)
         self.body.setSpacing(10)
@@ -544,7 +547,7 @@ class Overlay(QWidget):
 
     def show_results(self, path, data):
         """-> True if a match has been played since the last import, in which case its report is now open"""
-        last = self.store.matches()[:1]
+        last, self.pay = self.store.matches()[:1], {}
         self.store.import_save(data, saves.career(path))
         if data.get("market"):
             self.store.save_market(saves.career(path), data["market"])
@@ -581,6 +584,7 @@ class Overlay(QWidget):
 
     def retrained(self, trained):
         if trained:
+            self.pay = {}
             self.reload()
             self.say("Retrained the rating model on your latest save.")
 
@@ -589,7 +593,7 @@ class Overlay(QWidget):
         picker.use_model(self.model_path)
         career, date, players, detail = self.store.latest_save()
         db = self.store.market() if players else None
-        self.plan, self.best, self.opponent, self.focus, self.sessions, self.market_facts = [], [], None, [], [], None
+        self.plan, self.best, self.opponent, self.focus, self.sessions, self.market_facts, self.deals = [], [], None, [], [], None, []
         self.levels, self.league = (picker.league_levels(db["rivals"]), today.league_attributes(db["rivals"])) if db else (None, {})
         if self.clock_date and (not date or when(self.clock_date) < when(date)):
             self.clock_date = None
@@ -626,6 +630,7 @@ class Overlay(QWidget):
             except ValueError:
                 pass
             self.focus, self.sessions = coach.focus(players, db, lineup), coach.sessions(ms, detail, self.clock_date or date)
+            self.deals = contracts.advice(players, db["rivals"], shape, self.levels, when(self.clock_date or date).date(), self.decisions(self.clock_date or date), self.pay)
             them = db.get("opponent")
             if them:
                 self.opponent = {k: them[k] for k in ("name", "date", "home", "results")} | {"read": coach.read_opponent(players, db)}
@@ -639,6 +644,7 @@ class Overlay(QWidget):
         self.show_position(self.position if any(n["slot"] == self.position for n in self.plan) else self.plan[0]["slot"] if self.plan else None)
         self.plan_from.setText(f"From your {date} save" if date else "")
         self.sub.setText(f"{detail['club']}, {self.clock_date or date}" if detail else "")
+        self.contracts.setHtml(ui.build(contracts.page(self.deals, (self.market_facts or {}).get("wage_room", 0), self.more)))
         self.refresh_today()
         self.show_card(self.card_uid)
         gc.collect()
@@ -687,19 +693,26 @@ class Overlay(QWidget):
             self.show_card(None)
         elif kind == "more":
             self.opened ^= {rest}
-            {"next": lambda: self.show_team(self.spot), "report": self.refresh_matches, "training": self.refresh_training,
+            {"next": lambda: self.show_team(self.spot), "report": self.refresh_matches, "training": self.refresh_training, "contracts": self.reload,
              "planner": lambda: self.show_position(self.position)}[rest.split(".")[0]]()
         elif kind in ("done", "ignore"):
             t = self.todo[int(rest)]
             self.store.settle(t["key"], kind, self.clock_date or self.game_date)
+            if t["key"].startswith("deal|"):
+                self.reload()  # it is on the Contracts page too
             self.refresh_today()
             self.say("Marked as done." if kind == "done" else "You won't see that again unless you bring it back.")
+        elif kind == "deal":
+            what, uid = rest.split(":")
+            self.store.unsettle(f"deal|{uid}") if what == "undo" else self.store.settle(f"deal|{uid}", what, self.clock_date or self.game_date)
+            self.reload()
+            self.say({"done": "Noted. It comes back in about four weeks.", "ignore": "Noted. You'll find him under Not keeping.", "undo": "Back in the list."}[what])
         elif kind == "unhide":
             self.store.settle(None, None, None)
             self.refresh_today()
         else:
             self.planner_link(kind, rest)
-        if bar and kind in ("more", "done", "ignore", "short", "out", "forget", "restore", "contract", "club", "wait", "again"):
+        if bar and kind in ("more", "done", "ignore", "short", "out", "forget", "restore", "contract", "club", "wait", "again", "deal"):
             bar.setValue(at)
 
     # today
@@ -713,7 +726,7 @@ class Overlay(QWidget):
         if self.waiting:
             out += [head("Save your game"), para(f"You've played {report.names(f['opponent'] for f in self.waiting)} since your last save. "
                                                  "Save in FM27 and the result comes in by itself. For just the report, leave the match page open in FM27 for about 30 seconds.")]
-        everything = today.advice(self.changes, o, self.sessions, self.notes, self.plan, self.marks, self.retry.items())
+        everything = today.advice(self.changes, o, self.sessions, self.notes, self.plan, self.marks, self.retry.items(), self.deals)
         off = today.hidden(self.store.settled(), lambda d: (when(now) - when(d)).days)
         self.todo = [t for t in everything if t["key"] not in off]
         out += [head("What to do now"), today.rows(self.todo[:6]) if self.todo else para("Nothing needs changing. Save after your next match for new advice.")]
@@ -738,7 +751,8 @@ class Overlay(QWidget):
         self.card_uid = uid if p else None
         self.card.setVisible(bool(p))
         if p:
-            self.card.setHtml(today.card(p, picker.shape_from(self.players)[0], self.levels, self.league, self.store.matches(), self.moves.get(p["name"])))
+            self.card.setHtml(today.card(p, picker.shape_from(self.players)[0], self.levels, self.league, self.store.matches(), self.moves.get(p["name"]),
+                                        next((d for d in self.deals if d["uid"] == uid and d["group"] != "settled"), None)))
 
     # planner
     def planner_link(self, kind, rest):
@@ -1192,6 +1206,11 @@ class Overlay(QWidget):
         if a["changes"]:
             how = [head("Since the last update"), items([("", x) for x in a["changes"]])] + how
         self.xi.setHtml(ui.build(out + self.more("next.more", "what changed and how this works", how)))
+
+    def decisions(self, now):
+        """{uid: 'done' or 'ignore'} for contracts. A refusal wears off after a while."""
+        off = today.hidden(self.store.settled(), lambda d: (when(now) - when(d)).days)
+        return {int(k[5:]): s for k, (s, _) in self.store.settled().items() if k.startswith("deal|") and k in off}
 
     def try_player(self, name):
         """Put someone else in the position being looked at, or go back to the suggested team with no name."""

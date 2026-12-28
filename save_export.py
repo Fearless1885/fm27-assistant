@@ -135,11 +135,22 @@ def market(s, everyone, club_uid, team, league_comp, hurt, limits):
     bids = {b.player_uid: b.status.label.name for b in optional(s, "transfer_offers") if b.buyer_club_uid == club_uid and b.player_uid}
     bids |= {b.player_uid: b.status.label.name for b in optional(s, "loan_offers") if b.borrower_club_uid == club_uid and b.player_uid}
     return {"bids": bids, "opponent": opponent, "budget": budget, "wage_room": room, "permit_rule": permit, "targets": targets,
-            "rivals": [facts(p) | {"team": p.team_id} for p in everyone if p.team_id in rivals and p.attributes and p.positions]}
+            "rivals": [facts(p) | {"team": p.team_id, "wage": p.contract.wage if p.contract and not p.on_loan else None} for p in everyone if p.team_id in rivals and p.attributes and p.positions]}
 
 
 def values(record):
     return [getattr(record, f.name) for f in dataclasses.fields(record)] if record else None
+
+
+def deal(p):
+    """The terms a manager can see on the player's contract screen."""
+    c, iso = p.contract, lambda d: d.isoformat() if d else None
+    if not c:
+        return None
+    parent = p.loan_parent_club_name if p.on_loan else None
+    return {"start": iso(c.start), "end": iso(c.end), "value": round(p.transfer_value) if p.transfer_value else None, "loan_from": parent,
+            "loan_end": iso(p.loan_end) if parent else None, "trial": not c.wage and not c.kind and not parent,
+            "option": next((x.parameter for x in c.clauses if x.kind.label.name == "OPTIONAL_EXTENSION_BY_CLUB" and x.parameter), None)}
 
 
 def export(path, limits):
@@ -182,6 +193,7 @@ def export(path, limits):
                 "attrs": {k: v for k, v in dataclasses.asdict(p.attributes).items() if k not in HIDDEN},
                 "condition": p.raw_condition, "sharpness": p.raw_match_sharpness, "fatigue_raw": p.raw_fatigue,
                 "morale": p.raw_morale, "hurt": hurt.get(p.uid), "on_loan": bool(p.on_loan),
+                "deal": deal(p),
                 "wage": c.wage if c else None, "expires": f"{c.end:%d/%m/%Y}" if c and c.end else ""})
 
         league = {t.competition_id for t in optional(s, "league_tables")

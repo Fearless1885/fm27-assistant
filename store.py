@@ -134,9 +134,13 @@ class Store:
         """Mark advice 'done' or 'ignore', or bring everything back with key=None."""
         with self.db:
             if key is None:
-                self.db.execute("DELETE FROM settled WHERE career=?", (self.career(),))
+                self.db.execute("DELETE FROM settled WHERE career=? AND key NOT LIKE 'deal|%'", (self.career(),))  # contract decisions are undone on their own page
             else:
                 self.db.execute("INSERT OR REPLACE INTO settled VALUES(?,?,?,?)", (self.career(), key, status, date))
+
+    def unsettle(self, key):
+        with self.db:
+            self.db.execute("DELETE FROM settled WHERE career=? AND key=?", (self.career(), key))
 
     def settled(self):
         return {k: (s, d) for k, s, d in self.db.execute("SELECT key, status, date FROM settled WHERE career IS ?", (self.career(),))}
@@ -203,7 +207,7 @@ class Store:
                                   (max(old, default=0), now, data["game_date"], data["build"], json.dumps(detail), career)).lastrowid
             for p in data["players"]:
                 extra = {k: p[k] for k in ("uid", "senior", "familiarity", "attrs", "condition", "sharpness", "fatigue_raw",
-                                           "morale", "hurt", "on_loan")}
+                                           "morale", "hurt", "on_loan")} | {"deal": p.get("deal")}
                 band = lambda v, lo, hi: None if v is None else round(max(0, min(1, (v - lo) / (hi - lo))), 2)
                 row = {"name": p["name"], "position": p["position"], "picked": p["picked"], "badge": "", "age": p["age"],
                        "con": max(.01, band(p["condition"], 6000, 9000)), "shp": band(p["sharpness"], 5000, 10000),
