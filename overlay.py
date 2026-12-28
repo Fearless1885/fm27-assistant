@@ -12,7 +12,7 @@ from time import monotonic
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # otherwise numpy reserves about 600 MB it never uses
 import cv2
 import numpy as np
-from PySide6.QtCore import QAbstractNativeEventFilter, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QApplication, QBoxLayout, QHBoxLayout, QHeaderView, QLabel, QPushButton, QSizeGrip,
                                QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
@@ -34,7 +34,9 @@ from store import DATA, Store
 from ui import grid, head, items, lead, link, muted, note, para
 
 SCAN, HIDE = 1, 2
+TEXT = reader.Helper()
 CALM, ALERT = 8000, 3000  # how often to look at FM27, in ms: normally, and while a match report is due
+WIDTHS = {7: (0, 42, 62, 58, 82, 56, 62), 5: (0, 125, 62, 72, 62)}  # squad columns, from a save and from a scan. 0: whatever room is left
 REST = 20  # seconds to leave the game alone after a big score that wasn't the finished match
 
 
@@ -79,9 +81,9 @@ def dated(day):
 def scan(image=None):
     img, build = (image, None) if image is not None else capture.grab()
     try:
-        return img, build, "squad", reader.read_squad(img)
+        return img, build, "squad", TEXT.ask("read_squad", img)
     except reader.ReadError:
-        other = reader.read_other(img)
+        other = TEXT.ask("read_other", img)
         return img, build, other["kind"], other
 
 
@@ -111,10 +113,15 @@ class Overlay(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(root)
-        box = QVBoxLayout(root)
-
-        box.setContentsMargins(12, 10, 12, 8)
-        top = QHBoxLayout()
+        shell = QVBoxLayout(root)
+        shell.setContentsMargins(1, 1, 1, 1)
+        shell.setSpacing(0)
+        bar, box = QWidget(objectName="bar"), QVBoxLayout()
+        box.setContentsMargins(12, 8, 12, 8)
+        top = QHBoxLayout(bar)
+        top.setContentsMargins(14, 10, 10, 10)
+        shell.addWidget(bar)
+        shell.addLayout(box, 1)
         names = QVBoxLayout()
         names.setSpacing(0)
         self.title, self.sub = QLabel("FM27 Assistant", objectName="title"), QLabel(objectName="sub")
@@ -129,15 +136,14 @@ class Overlay(QWidget):
         hide.setToolTip("Hide (Ctrl+Shift+H brings it back)")
         leave = QPushButton("\ue8bb", objectName="icon", clicked=QApplication.quit)
         leave.setToolTip("Quit")
-        self.update_btn = QPushButton("Update", clicked=self.install_update, visible=False)
+        self.update_btn = QPushButton("Update", objectName="main", clicked=self.install_update, visible=False)
         self.update_btn.setToolTip("A newer version of the assistant is ready to install")
         self.move_btn = QPushButton("\ue7f4", objectName="icon", clicked=self.other_screen, visible=len(QApplication.screens()) > 1)
         self.move_btn.setToolTip("Move to your other screen")
         gear = QPushButton("\ue713", objectName="icon", clicked=self.open_settings)
         gear.setToolTip("Settings")
         for b in (self.update_btn, self.scan_btn, self.import_btn, self.move_btn, gear, hide, leave):
-            top.addWidget(b, 0, Qt.AlignTop)
-        box.addLayout(top)
+            top.addWidget(b, 0, Qt.AlignVCenter)
 
         self.tabs, self.today, self.card = QTabWidget(), ui.page(), ui.page()
         self.card.setObjectName("card")
@@ -169,16 +175,29 @@ class Overlay(QWidget):
         self.table.verticalHeader().hide()
         self.table.setShowGrid(False)
         self.table.itemChanged.connect(self.corrected)
+        tools, line = QWidget(), QHBoxLayout()
+        line.setContentsMargins(2, 0, 0, 0)
+        self.columns_note = QLabel(objectName="sub")
+        self.lock_btn = QPushButton(clicked=self.lock_columns, checkable=True)
+        self.reset_btn = QPushButton("Reset widths", clicked=self.reset_columns)
+        line.addWidget(self.columns_note, 1)
+        line.addWidget(self.reset_btn)
+        line.addWidget(self.lock_btn)
+        tools.setLayout(line)
+        self.filling = False
+        self.table.horizontalHeader().setMinimumSectionSize(34)
+        self.table.horizontalHeader().sectionResized.connect(self.column_dragged)
+        self.table.viewport().installEventFilter(self)
         fresh, line = QWidget(), QHBoxLayout()
         line.setContentsMargins(2, 0, 0, 0)
         self.plan_from = QLabel(objectName="sub")
-        self.plan_btn = QPushButton("Update suggestions", clicked=self.update_suggestions)
+        self.plan_btn = QPushButton("Update suggestions", objectName="main", clicked=self.update_suggestions)
         self.plan_btn.setToolTip("Look through the player database in your latest save again")
         line.addWidget(self.plan_from, 1)
         line.addWidget(self.plan_btn)
         fresh.setLayout(line)
         self.pages = {"next": stack(self.against, self.team, self.xi), "report": self.results, "training": self.training,
-                      "planner": stack(fresh, self.pitch, self.options), "squad": stack(self.table)}
+                      "planner": stack(fresh, self.pitch, self.options), "squad": stack(tools, self.table)}
         for key, name in (("next", "Next match"), ("report", "Report"), ("training", "Training"), ("planner", "Planner"), ("squad", "Squad")):
             self.tabs.addTab(self.pages[key], name)
         self.body = QBoxLayout(QBoxLayout.TopToBottom)
@@ -385,17 +404,17 @@ class Overlay(QWidget):
         if still and not same(strip, self.strip_read):
             self.strip_read, self.looking = strip, True
             self.unload.start()
-            self.start(lambda: reader.read_clock(strip), self.clock_read, self.look_failed)
+            self.start(lambda: TEXT.ask("read_clock", strip), self.clock_read, self.look_failed)
         elif (self.due and paused and not same(banner, self.banner_read) and self.tries.get(self.due["date"], 0) < 12
                 and monotonic() >= self.rest_until):
             self.banner_read, self.looking = banner, True
             self.unload.start()
 
             def read():
-                if not reader.has_score(banner):
+                if not TEXT.ask("has_score", banner):
                     return None
                 img, build = capture.grab()
-                return img, build, reader.read_other(img)
+                return img, build, TEXT.ask("read_other", img)
             self.start(read, self.match_seen, self.look_failed)
 
     def match_seen(self, result):
@@ -438,8 +457,15 @@ class Overlay(QWidget):
         self.jobs.add(job)
         job.done.connect(done)
         job.failed.connect(failed)
-        job.finished.connect(lambda: self.jobs.discard(job))
+        job.finished.connect(self.forget_job)
         job.start()
+
+    def forget_job(self):
+        """Let go of a finished job and everything it held. Qt would otherwise keep each one, with its picture of the screen, until the app closes."""
+        job = self.sender()
+        self.jobs.discard(job)
+        job.fn = None
+        job.deleteLater()
 
     # save import
     def watch(self, folder=None):
@@ -587,8 +613,8 @@ class Overlay(QWidget):
         gc.collect()
 
     def free_reader(self):
-        reader.unload()
-        gc.collect()
+        if not TEXT.close():  # busy reading
+            self.unload.start()
 
     # links
     def go(self, page):
@@ -968,9 +994,7 @@ class Overlay(QWidget):
         names = ("Player", "Age", "Plays", "Rating", "Retrain to", "There", "Picked") if saved else ("Player", "Position", "Ability", "Potential", "Picked")
         self.table.setColumnCount(len(names))
         self.table.setHorizontalHeaderLabels(names)
-        for c in range(len(names)):
-            self.table.horizontalHeader().setSectionResizeMode(c, QHeaderView.Interactive if c else QHeaderView.Stretch)
-            self.table.setColumnWidth(c, round(ui.SCALE * ((0, 42, 62, 58, 82, 56, 62) if saved else (0, 125, 62, 72, 62))[c]))
+        self.fit_columns()
         self.table.setRowCount(len(self.players))
         self.table.setEditTriggers(QTableWidget.NoEditTriggers if saved else QTableWidget.DoubleClicked | QTableWidget.EditKeyPressed)
         if saved:
@@ -996,6 +1020,50 @@ class Overlay(QWidget):
         if saved:
             self.table.sortItems(3, Qt.DescendingOrder)
         self.table.blockSignals(False)
+
+    def fit_columns(self):
+        """The user's widths, or ours. Until its own edge is dragged, the player column takes whatever room is left."""
+        n, head_, locked = self.table.columnCount(), self.table.horizontalHeader(), self.options_set["columns_locked"]
+        if n not in WIDTHS:
+            return
+        widths = self.options_set["columns"].get(str(n)) or WIDTHS[n]
+        self.filling = True
+        for c, w in enumerate(widths):
+            head_.setSectionResizeMode(c, QHeaderView.Fixed if locked else QHeaderView.Interactive)
+            if w:
+                self.table.setColumnWidth(c, round(w * ui.SCALE))
+        if not widths[0]:
+            self.table.setColumnWidth(0, max(round(120 * ui.SCALE), self.table.viewport().width() - sum(self.table.columnWidth(c) for c in range(1, n))))
+        self.filling = False
+        self.lock_btn.setChecked(locked)
+        self.lock_btn.setText("Unlock columns" if locked else "Lock columns")
+        self.columns_note.setText("" if locked else "Drag the edge of a heading to resize it")
+        self.reset_btn.setVisible(not locked and str(n) in self.options_set["columns"])
+
+    def column_dragged(self, c, _old, new):
+        n = self.table.columnCount()
+        if self.filling or n not in WIDTHS or self.options_set["columns_locked"]:
+            return
+        widths = list(self.options_set["columns"].get(str(n)) or WIDTHS[n])
+        widths[c] = max(1, round(new / ui.SCALE))
+        self.options_set["columns"] = self.options_set["columns"] | {str(n): widths}
+        self.reset_btn.show()
+        self.saving.start()
+
+    def lock_columns(self):
+        self.options_set["columns_locked"] = not self.options_set["columns_locked"]
+        settings.save(self.store.folder, self.options_set)
+        self.fit_columns()
+
+    def reset_columns(self):
+        self.options_set["columns"] = {k: v for k, v in self.options_set["columns"].items() if k != str(self.table.columnCount())}
+        settings.save(self.store.folder, self.options_set)
+        self.fit_columns()
+
+    def eventFilter(self, thing, e):
+        if e.type() == QEvent.Resize and hasattr(self, "table") and thing is self.table.viewport():
+            self.fit_columns()
+        return super().eventFilter(thing, e)
 
     def show_player(self):
         row = self.table.currentRow()

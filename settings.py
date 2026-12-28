@@ -1,4 +1,5 @@
 """The user's choices, kept beside their data, and the window for changing them."""
+import copy
 import json
 
 from PySide6.QtCore import Qt, Signal
@@ -7,7 +8,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QHBox
                                QVBoxLayout)
 
 DEFAULTS = {"theme": "dark", "text": 1.0, "opacity": 1.0, "budget": None, "wage_room": None, "min_age": 17, "max_age": 36, "loans": True, "on_top": True,
-            "clock": True, "place": None}
+            "clock": True, "place": None,
+            "columns": {}, "columns_locked": False}
 SIZES = {"Small": .9, "Normal": 1.0, "Large": 1.12, "Extra large": 1.25}
 
 
@@ -15,7 +17,10 @@ def _valid(k, v):
     number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
     if k == "theme":
         return v in ("dark", "light")
-    if k in ("loans", "on_top", "clock"):
+    if k == "columns":
+        return isinstance(v, dict) and all(isinstance(w, list) and len(w) == int(n) and all(type(x) is int and 0 <= x <= 2000 for x in w)
+                                           for n, w in v.items() if n.isdigit()) and all(n.isdigit() for n in v)
+    if k in ("loans", "on_top", "clock", "columns_locked"):
         return isinstance(v, bool)
     if k == "place":
         return v is None or isinstance(v, list) and len(v) == 4 and all(type(x) is int for x in v)
@@ -28,7 +33,7 @@ def load(folder):
         got = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         got = {}
-    out = dict(DEFAULTS)
+    out = copy.deepcopy(DEFAULTS)
     for k, v in got.items() if isinstance(got, dict) else ():
         if k in DEFAULTS and _valid(k, v):
             out[k] = int(v) if k in ("budget", "wage_room", "min_age", "max_age") and v is not None else v
@@ -99,7 +104,7 @@ class Window(QDialog):
         done = QHBoxLayout()
         done.addStretch()
         done.addWidget(QPushButton("Cancel", clicked=self.reject, autoDefault=False))
-        done.addWidget(QPushButton("Save", clicked=self.accept, default=True))
+        done.addWidget(QPushButton("Save", objectName="main", clicked=self.accept, default=True))
         box = QVBoxLayout(self)
         box.setContentsMargins(18, 16, 18, 14)
         box.setSpacing(14)

@@ -258,7 +258,7 @@ def export(path, limits):
 if __name__ == "__main__":
     warnings.simplefilter("ignore")
     sys.stdout.reconfigure(encoding="utf-8")
-    gc.disable()  # millions of small records and no loops to collect: checking for them is a tenth of the run
+    gc.set_threshold(200_000, 20, 50)  # millions of small records: looking for unused ones too often is a tenth of the run
     try:
         parts = export(sys.argv[1], json.loads(sys.argv[3]) if len(sys.argv) > 3 else {})
         for _ in range(2):

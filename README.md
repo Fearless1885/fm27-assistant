@@ -46,6 +46,8 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Progress:** Training compares visible attributes with your oldest save between 3 weeks and 4 months back. Young players are called out for not improving only after 8 weeks.
 
+**Squad columns:** drag the edge of a heading to resize it. “Lock columns” stops them moving, and “Reset widths” puts them back. Both are remembered.
+
 **Settings (gear icon):** dark or light colours, text size, opacity, your own transfer and wage limits, ages to sign and loans. Saved in `data\settings.json`.
 
 **After an FM27 update:** if the save can't be read, or only partly, the overlay says so. Settings has “Check for an update”, which installs the newest fmsave from PyPI, tests it on your save, and goes back to the old version if it reads less.

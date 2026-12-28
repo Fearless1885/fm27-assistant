@@ -14,7 +14,7 @@ from pathlib import Path
 
 import certifi
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 REPO = "Fearless1885/fm27-assistant"  # on GitHub. Must be public
 APP = Path(__file__).resolve().parent
 OLD = Path.home() / ".fm-assistant" / "previous"

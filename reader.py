@@ -1,9 +1,15 @@
 """Reads the FM27 squad table from a screenshot. Runs locally: OCR for text, colour for stars/icons."""
 import colorsys
 import difflib
+import os
+import pickle
 import re
+import subprocess
+import sys
 import threading
 import unicodedata
+from datetime import date
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -28,16 +34,81 @@ class ReadError(Exception):
     pass
 
 
-def unload():
-    """Free the text reader's memory. The next scan loads it again."""
-    global _engine
-    _engine = None
+class Helper:
+    """Runs this module's functions in a process of its own, so that closing it hands all of the text reader's memory back to Windows."""
+
+    def __init__(self):
+        self.lock, self.process = threading.Lock(), None
+
+    def ask(self, name, *args):
+        with self.lock:
+            if not self.process or self.process.poll() is not None:
+                self.process = subprocess.Popen([sys.executable.replace("pythonw", "python"), "-c", "import reader; reader.serve()"], cwd=Path(__file__).parent,
+                                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=os.environ | {"OPENBLAS_NUM_THREADS": "1"},
+                                                creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+            try:
+                pickle.dump((name, args), self.process.stdin, pickle.HIGHEST_PROTOCOL)
+                self.process.stdin.flush()
+                ok, result = pickle.load(self.process.stdout)
+            except (OSError, EOFError, pickle.UnpicklingError):
+                self._stop()
+                raise ReadError("The text reader stopped unexpectedly. Try again.")
+        if not ok:
+            raise ReadError(result)
+        return result
+
+    def _stop(self):
+        p, self.process = self.process, None
+        if p:
+            for end in (p.stdin, p.stdout):  # it leaves by itself once nobody is asking
+                try:
+                    end.close()
+                except OSError:
+                    pass
+
+    def close(self):
+        """-> False if it is busy, so try again later"""
+        if not self.lock.acquire(blocking=False):
+            return False
+        try:
+            self._stop()
+        finally:
+            self.lock.release()
+        return True
+
+
+def serve():
+    """The helper's side: answer until the overlay closes the line."""
+    lines, out = sys.stdin.buffer, os.fdopen(os.dup(1), "wb")
+    os.dup2(2, 1)  # anything a library prints must not end up among the answers
+    cv2.setNumThreads(2)
+    while True:
+        try:
+            name, args = pickle.load(lines)
+        except EOFError:
+            return
+        try:
+            answer = True, globals()[name](*args)
+        except ReadError as e:
+            answer = False, str(e)
+        except Exception as e:
+            answer = False, f"Unexpected problem: {type(e).__name__}: {e}"
+        pickle.dump(answer, out, pickle.HIGHEST_PROTOCOL)
+        out.flush()
 
 
 def engine():
     global _engine
     if _engine is None:
         from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR
+        from rapidocr.inference_engine.onnxruntime.main import OrtInferSession
+        plain = OrtInferSession._init_sess_opts
+
+        def calm(cfg):
+            opts = plain(cfg)
+            opts.add_session_config_entry("session.intra_op.allow_spinning", "0")  # otherwise idle threads run flat out while they wait
+            return opts
+        OrtInferSession._init_sess_opts = staticmethod(calm)
         _engine = RapidOCR(params={
             "Global.log_level": "warning",
             "Rec.lang_type": LangRec.LATIN, "Rec.ocr_version": OCRVersion.PPOCRV5,
@@ -343,12 +414,13 @@ def game_date(words):
 
 
 def clock(img):
-    """The strip of FM27's top bar that holds its date, on a square so the text finder doesn't enlarge it."""
+    """The strip of FM27's top bar that holds its date."""
     H, W = img.shape[:2]
-    return _square(img[:int(H * .045), int(W * .6):int(W * .95)])
+    return img[:int(H * .045), int(W * .6):int(W * .95)].copy()  # a copy, so the rest of the picture can be forgotten
 
 
 def _square(strip):
+    """On a square, so the text finder doesn't enlarge it."""
     square = np.zeros((strip.shape[1], strip.shape[1], 3), np.uint8)
     y = (square.shape[0] - strip.shape[0]) // 2
     square[y:y + strip.shape[0]] = strip
@@ -358,17 +430,44 @@ def _square(strip):
 def banner(img):
     """The top middle of the screen, where the match page shows its big score."""
     H, W = img.shape[:2]
-    return _square(img[:int(H * .22), int(W * .3):int(W * .7)])
+    return img[:int(H * .22), int(W * .3):int(W * .7)].copy()
 
 
-def has_score(square):
+def has_score(strip):
     """Quick test for the match page, before spending several seconds reading all of it."""
+    square = _square(strip)
     return any(re.fullmatch(r"\W*\d{1,2}\s*[-–]\s*\d{1,2}\W*", w[4]) for w in ocr_words(square, min(1.0, 600 / square.shape[1])))
 
 
-def read_clock(square):
-    """In-game date from clock(), or None. About a third of a second, against several for a whole screen."""
-    return game_date(ocr_words(square, min(1.0, 600 / square.shape[1])))
+_clock_spot = None  # (strip size, box) where the date was last found
+
+
+def read_clock(strip):
+    """In-game date from clock(), or None. Once it knows where the date is, it reads only that spot."""
+    global _clock_spot
+    if _clock_spot and _clock_spot[0] == strip.shape:
+        x0, y0, x1, y1 = _clock_spot[1]
+        pad = (y1 - y0) * 1.2  # room for a longer date
+        spot = strip[int(y0):int(y1) + 1, max(0, int(x0 - pad)):int(x1 + pad) + 1]
+        text, sure = recognise([_fit(spot)])[0]
+        got = game_date([(0, 0, 0, 0, text)])
+        if got and sure > .85 and _weekday_agrees(text):
+            return got
+    square = _square(strip)
+    top = (square.shape[0] - strip.shape[0]) // 2
+    words = ocr_words(square, min(1.0, 600 / square.shape[1]))
+    here = next((w for w in words if game_date([w])), None)
+    _clock_spot = (strip.shape, (here[0], max(0, here[1] - top), here[2], here[3] - top)) if here else None
+    return game_date(words)
+
+
+def _weekday_agrees(text):
+    """FM27 shows 'SUN 19/7/2026'. If a digit was cut off or misread, the day of the week almost always gives it away."""
+    m = re.search(r"([A-Z]{3})\W*(\d{1,2})/(\d{1,2})/(20\d\d)", text.upper())
+    try:
+        return bool(m) and date(int(m[4]), int(m[3]), int(m[2])).strftime("%a").upper() == m[1]
+    except ValueError:
+        return False
 
 
 def read_other(img):

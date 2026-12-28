@@ -141,7 +141,7 @@ def read(path, snapshots=None, limits=None, early=None):
             shutil.copyfile(path, copy)  # FM27 can carry on using the original
             with open(Path(tmp) / "errors.txt", "w+b") as errors:
                 r = subprocess.Popen([str(READER), str(SCRIPT), str(copy), str(snapshots or HOME / "data" / "snapshots" / name), json.dumps(limits or {})],
-                                     stdout=subprocess.PIPE, stderr=errors, creationflags=subprocess.CREATE_NO_WINDOW,
+                                     stdout=subprocess.PIPE, stderr=errors, creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS,
                                      env=os.environ | {"PYTHONIOENCODING": "utf-8"})
                 stop = threading.Timer(180, lambda: (late.set(), r.kill()))
                 stop.start()
