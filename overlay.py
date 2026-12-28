@@ -25,6 +25,7 @@ import contracts
 import formation
 import live
 import market
+import opposition
 import picker
 import reader
 import report
@@ -32,6 +33,7 @@ import rest as resting
 import rotation
 import saves
 import scorecard
+import setpieces
 import settings
 import single
 import slim
@@ -133,7 +135,7 @@ class Overlay(QWidget):
         self.rest_until, self.build_before = 0, None
         self.live, self.live_at, self.live_seen_at, self.bar_seen, self.searches, self.tips, self.on_match = None, 0, 0, None, 0, [], False  # the match being played, as last read
         self.season, self.measure, self.friendlies = False, "position", False  # the season page, in place of the report
-        self.young, self.youth, self.youth_since = {}, [], None  # {uid: facts}, and the advice on them
+        self.young, self.youth, self.youth_since, self.theirs = {}, [], None, {}  # {uid: facts}, and the advice on them
         self.deals, self.pay = [], {}  # contract advice, and what similar players earn (kept until the next import)
         self.match_at = 0  # which match the report shows
         self.rival, self.choosing, self.versus_at = None, False, None  # who the player on the card is compared with, whether that is being chosen, and the position
@@ -888,7 +890,7 @@ class Overlay(QWidget):
         if mine and mine["career"] == career and players and mine["shape"] != formation.tidy(picker.shape_from(players)[0]):
             picker.CHOSEN = mine["shape"]
         self.plan, self.best, self.opponent, self.focus, self.sessions, self.market_facts, self.deals = [], [], None, [], [], None, []
-        self.young, self.youth, self.youth_since = {}, [], None
+        self.young, self.youth, self.youth_since, self.theirs = {}, [], None, {}  # theirs: {opponent: what to do about their players}
         self.style_check = tactic.check(players, db["rivals"], self.store.tactic()) if db else None
         self.levels, self.league = (picker.league_levels(db["rivals"]), today.league_attributes(db["rivals"])) if db else (None, {})
         if self.clock_date and (not date or when(self.clock_date) < when(date)):
@@ -938,6 +940,15 @@ class Overlay(QWidget):
             them = db.get("opponent")
             if them:
                 self.opponent = {k: them[k] for k in ("name", "date", "home", "results")} | {"read": coach.read_opponent(players, db)}
+            known = {}
+            for p in db["rivals"]:
+                known.setdefault(p["club"], []).append(p)
+            if them:
+                known[them["name"]] = them["players"]
+            for f in detail.get("fixtures", []):
+                squad = known.get(f["opponent"])
+                if squad:
+                    self.theirs[f["opponent"]] = {"do": opposition.read(squad, db["rivals"]), "air": setpieces.air(opposition.regulars(squad))}
             self.market_facts = {"n": len(db["targets"]), "budget": db["budget"], "wage_room": db["wage_room"], "date": date}
             if them and gone(them["date"]):  # played since this save
                 nxt = next((f for f in detail["fixtures"] if not gone(f["date"])), None)
@@ -1831,11 +1842,14 @@ class Overlay(QWidget):
         choose = swap.position(names, slots, int(spot), by, [p for n, p in by.items() if later or n not in self.barred()], self.levels, ms, self.who, self.more, x.get("tried", False))
         clash = [(f"{c['name']}, {c['slot']}.", tactic.clash_why(c)) for c in self.misfits(list(zip(slots, names)))]
         clash = [head("Doesn't suit your tactic"), items(clash)] if clash else []
+        theirs = self.theirs.get(o["name"], {}) if o else {}
+        pieces = setpieces.section(setpieces.plan([(s, by[n]) for s, n in zip(slots, names)]), self.who, theirs.get("air"), o["name"] if o else "")
+        against = opposition.section(theirs.get("do"), o["name"] if o else "")
         if later:
             chose = [self.rotation[i]["fixture"]["opponent"] for i in range(self.ahead) if self.trials.get(self.day(i))]
             out.append(note("Fitness is what we expect on the day, " + (f"with your team against {report.names(chose)}." if chose else "if the suggested teams play before then.")))
             bench = self.substitutes(lineup, by, seen["minutes"])
-            self.xi.setHtml(ui.build(out + clash + yours + choose + subs.section(bench, self.who) + [note(rotation.ABOUT)]))
+            self.xi.setHtml(ui.build(out + clash + yours + choose + subs.section(bench, self.who) + against + pieces + [note(rotation.ABOUT)]))
             return
         if read:
             out.append(para(f"On paper you're {read['level']}." if read["level"] != "evenly matched" else "On paper you're evenly matched."))
@@ -1862,6 +1876,7 @@ class Overlay(QWidget):
         out += subs.section(bench, self.who) + rotation.section(self.rotation, self.who, self.waiting, bool(bench))
         if read and read["tips"]:
             out += [head("Tactics for this opponent"), items([(t["change"] + ".", t["why"]) for t in read["tips"]])]
+        out += against + pieces
         if o and o["results"]:
             out += [head("Their last results"), grid([(r["date"][:-5], r["opponent"], f"{r['score'][0]}–{r['score'][1]}", ui.pill(*ui.outcome(r["score"])))
                                                       for r in o["results"]], None, (2, 3), (60, None, 50, 30))]

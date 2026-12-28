@@ -113,6 +113,16 @@ def market(s, everyone, club_uid, team, league_comp, hurt, limits):
                 "familiarity": {k.upper(): v for k, v in dataclasses.asdict(p.positions).items()},
                 "attrs": {k: v for k, v in dataclasses.asdict(p.attributes).items() if k not in HIDDEN}}
 
+    squads, playing = {}, set()
+    for p in everyone:
+        if p.team_id and p.attributes and p.positions and p.uid not in hurt:
+            squads.setdefault(p.team_id, []).append(p)
+    for squad in squads.values():  # whoever is match sharp has been playing: far quicker than reading every player's season
+        playing |= {p.uid for p in sorted(squad, key=lambda p: -(p.raw_match_sharpness or 0))[:13] if (p.raw_match_sharpness or 0) >= 7000}
+
+    def rival(p):
+        return facts(p) | {"team": p.team_id, "feet": [p.left_foot, p.right_foot] if p.left_foot and p.right_foot else None, "plays": p.uid in playing}
+
     named = {}
     for p in everyone:
         named.setdefault(p.name, []).append(p)
@@ -159,13 +169,13 @@ def market(s, everyone, club_uid, team, league_comp, hurt, limits):
         done = sorted((f for f in s.fixtures() if them in (f.home_team_id, f.away_team_id) and f.played and f.home_goals is not None),
                       key=lambda f: f.date, reverse=True)[:5]
         opponent = {"name": coming.away_club_short_name if home else coming.home_club_short_name, "date": day(coming.date), "home": home,
-                    "players": [facts(p) | {"team": them} for p in everyone if p.team_id == them and p.attributes and p.positions],
+                    "players": [rival(p) for p in everyone if p.team_id == them and p.attributes and p.positions],
                     "results": [{"date": day(f.date), "opponent": f.away_club_short_name if f.home_team_id == them else f.home_club_short_name,
                                  "score": [f.home_goals, f.away_goals] if f.home_team_id == them else [f.away_goals, f.home_goals]} for f in done]}
     bids = {b.player_uid: b.status.label.name for b in optional(s, "transfer_offers") if b.buyer_club_uid == club_uid and b.player_uid}
     bids |= {b.player_uid: b.status.label.name for b in optional(s, "loan_offers") if b.borrower_club_uid == club_uid and b.player_uid}
     return {"bids": bids, "opponent": opponent, "budget": budget, "wage_room": room, "permit_rule": permit, "targets": targets,
-            "rivals": [facts(p) | {"team": p.team_id, "wage": p.contract.wage if p.contract and not p.on_loan else None} for p in everyone if p.team_id in rivals and p.attributes and p.positions]}
+            "rivals": [rival(p) | {"wage": p.contract.wage if p.contract and not p.on_loan else None} for p in everyone if p.team_id in rivals and p.attributes and p.positions]}
 
 
 def facts_of(p):
