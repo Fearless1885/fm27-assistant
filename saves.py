@@ -13,7 +13,8 @@ from datetime import date
 from pathlib import Path
 
 HOME = Path.home() / ".fm-assistant"
-READER = HOME / "savenv" / "Scripts" / "python.exe"
+BUNDLED = Path(__file__).resolve().parent.parent / "reader" / "python.exe"  # there when the assistant was installed with FM27AssistantSetup.exe
+READER = BUNDLED if BUNDLED.exists() else HOME / "savenv" / "Scripts" / "python.exe"
 SCRIPT = Path(__file__).with_name("save_export.py")
 
 
@@ -65,7 +66,7 @@ def retrain_if_due(gap_days=14):
 
 
 def reader_version():
-    found = list((READER.parent.parent / "Lib" / "site-packages").glob("fmsave-*.dist-info"))
+    found = list(((READER.parent if READER == BUNDLED else READER.parent.parent) / "Lib" / "site-packages").glob("fmsave-*.dist-info"))
     return found[0].name[len("fmsave-"):-len(".dist-info")] if found else None
 
 

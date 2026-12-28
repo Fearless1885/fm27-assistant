@@ -11,7 +11,7 @@ import formation
 from ui import THEMES
 
 DEFAULTS = {"theme": "dark", "text": 1.0, "opacity": 1.0, "budget": None, "wage_room": None, "min_age": 17, "max_age": 36, "loans": True, "on_top": True,
-            "clock": True, "place": None,
+            "clock": True, "place": None, "strip": False, "strip_place": None,
             "columns": {}, "columns_locked": False, "formation": None}
 SIZES = {"Small": .9, "Normal": 1.0, "Large": 1.12, "Extra large": 1.25}
 
@@ -23,12 +23,12 @@ def _valid(k, v):
     if k == "columns":
         return isinstance(v, dict) and all(isinstance(w, list) and len(w) == int(n) and all(type(x) is int and 0 <= x <= 2000 for x in w)
                                            for n, w in v.items() if n.isdigit()) and all(n.isdigit() for n in v)
-    if k in ("loans", "on_top", "clock", "columns_locked"):
+    if k in ("loans", "on_top", "clock", "columns_locked", "strip"):
         return isinstance(v, bool)
     if k == "formation":
         return v is None or isinstance(v, dict) and set(v) == {"career", "shape"} and isinstance(v["career"], str) and formation.valid(v["shape"])
-    if k == "place":
-        return v is None or isinstance(v, list) and len(v) == 4 and all(type(x) is int for x in v)
+    if k in ("place", "strip_place"):
+        return v is None or isinstance(v, list) and len(v) == (4 if k == "place" else 3) and all(type(x) is int for x in v)
     return number(v) or v is None and k in ("budget", "wage_room")
 
 

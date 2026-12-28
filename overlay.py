@@ -12,7 +12,7 @@ from time import monotonic
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # otherwise numpy reserves about 600 MB it never uses
 import cv2
 import numpy as np
-from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QApplication, QBoxLayout, QButtonGroup, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QSizeGrip, QSizePolicy,
                                QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
@@ -30,6 +30,7 @@ import rotation
 import saves
 import scorecard
 import settings
+import slim
 import subs
 import swap
 import today
@@ -131,6 +132,13 @@ class Overlay(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(root)
+        self.root, self.slim, self.compact, self.full = root, slim.Strip(), False, None  # full: where the whole window was before it shrank
+        self.slim.hide()
+        self.slim.opened.connect(self.open_from_strip)
+        self.slim.done.connect(self.done_from_strip)
+        self.slim.grow.connect(lambda: self.shrink(False))
+        self.slim.away.connect(self.hide)
+        outer.addWidget(self.slim)
         shell = QVBoxLayout(root)
         shell.setContentsMargins(1, 1, 1, 1)
         shell.setSpacing(0)
@@ -150,6 +158,8 @@ class Overlay(QWidget):
         self.scan_btn.setToolTip("Read the screen FM27 is showing (Ctrl+Shift+S)")
         self.import_btn = QPushButton("Import save", clicked=lambda: self.import_save(manual=True))
         self.import_btn.setToolTip("Happens by itself whenever you save in FM27")
+        small = QPushButton("\ue73f", objectName="icon", clicked=lambda: self.shrink(True))
+        small.setToolTip("Shrink to a slim strip")
         hide = QPushButton("\ue921", objectName="icon", clicked=self.hide)
         hide.setToolTip("Hide (Ctrl+Shift+H brings it back)")
         leave = QPushButton("\ue8bb", objectName="icon", clicked=QApplication.quit)
@@ -160,7 +170,7 @@ class Overlay(QWidget):
         self.move_btn.setToolTip("Move to your other screen")
         gear = QPushButton("\ue713", objectName="icon", clicked=self.open_settings)
         gear.setToolTip("Settings")
-        for b in (self.update_btn, self.scan_btn, self.import_btn, self.move_btn, gear, hide, leave):
+        for b in (self.update_btn, self.scan_btn, self.import_btn, self.move_btn, gear, small, hide, leave):
             top.addWidget(b, 0, Qt.AlignVCenter)
 
         self.tabs, self.today, self.card = QTabWidget(), ui.page(), ui.page()
@@ -292,6 +302,8 @@ class Overlay(QWidget):
         self.restore_place()
         self.last_save = self.seen_save = None
         self.reload()
+        if self.options_set["strip"]:
+            self.shrink(True)
 
     # window
     def mousePressEvent(self, e):
@@ -317,8 +329,79 @@ class Overlay(QWidget):
         self.pages["today"] = self.today
         self.body.setDirection(QBoxLayout.LeftToRight if wide else QBoxLayout.TopToBottom)
 
+    def mouseDoubleClickEvent(self, e):
+        if self.compact:
+            self.shrink(False)
+
+    def shrink(self, on):
+        """Between the whole window and the slim strip. Each remembers its own place."""
+        if on == self.compact:
+            return
+        self.drag = None
+        self.saving.stop()
+        if on:
+            self.full = self.geometry()
+            self.options_set["place"] = [self.x(), self.y(), self.width(), self.height()]
+        else:
+            self.options_set["strip_place"] = [self.x(), self.y(), self.width()]
+        self.compact = self.options_set["strip"] = on
+        settings.save(self.store.folder, self.options_set)
+        self.root.setVisible(not on)
+        self.slim.setVisible(on)
+        if on:
+            self.fill_strip()
+            self.fit_strip()
+        else:
+            self.setMinimumHeight(0)
+            self.setMaximumHeight(16777215)
+            self.layout().activate()
+            self.setGeometry(self.full)
+            self.arrange(self.width() >= 1050 * ui.SCALE)
+
+    def fit_strip(self):
+        """Put the strip where it was last, or across the top of the screen the window is on."""
+        at, h = self.options_set["strip_place"], self.slim.sizeHint().height()
+        self.layout().activate()
+        self.setFixedHeight(h)
+        if at and any(s.availableGeometry().contains(at[0] + at[2] // 2, at[1] + h // 2) for s in QApplication.screens()):
+            self.setGeometry(at[0], at[1], at[2], h)
+        else:
+            room = (QApplication.screenAt(self.full.center()) or QApplication.primaryScreen()).availableGeometry()
+            w = min(round(slim.WIDTH * ui.SCALE), room.width() - 40)
+            self.setGeometry(room.x() + (room.width() - w) // 2, room.y() + 8, w, h)
+
+    def fill_strip(self):
+        coming, now = self.coming() if self.store.save_detail() else [], self.clock_date or self.game_date
+        names = [p["name"] for p in (*self.players, *self.young.values())] + [t["name"] for n in self.plan for t in n["signings"] + n["loans"]]
+        items = []
+        for t in self.todo[:slim.SHOWN]:  # surnames are enough here, and leave room for the rest
+            title = t["title"]
+            for name in names:
+                title = title.replace(name, name.split()[-1])
+            items.append(t | {"title": title})
+        if self.waiting:
+            missing = report.names(f["opponent"] for f in self.waiting)
+            items.insert(0, {"key": "", "title": f"Save in FM27 to bring in {missing}", "why": "The rest is from before that match.", "go": "go:today", "colour": ui.FAIR})
+        if self.new_version:
+            items.insert(min(2, len(items)), {"key": "", "title": f"Update to {self.new_version}", "why": "A newer version of the assistant is ready.", "go": "go:today", "colour": ui.ACCENT})
+        if coming:
+            days = (when(coming[0]["date"]) - when(now)).days
+            self.slim.fill(f"{coming[0]['opponent']} ({'H' if coming[0]['home'] else 'A'})", "today" if days == 0 else "tomorrow" if days == 1 else f"in {days} days", items)
+        else:
+            self.slim.fill("No match scheduled", "", items)
+
+    def open_from_strip(self, go):
+        self.shrink(False)
+        self.follow(QUrl(go))
+
+    def done_from_strip(self, key):
+        i = next((i for i, t in enumerate(self.todo) if t["key"] == key), None)
+        if i is not None:
+            self.follow(QUrl(f"done:{i}"))
+
     def resizeEvent(self, e):
-        self.arrange(self.width() >= 1050 * ui.SCALE)
+        if not self.compact:
+            self.arrange(self.width() >= 1050 * ui.SCALE)
         self.saving.start() if hasattr(self, "saving") else None
 
     def moveEvent(self, e):
@@ -326,7 +409,10 @@ class Overlay(QWidget):
 
     def remember_place(self):
         if self.isVisible():
-            self.options_set["place"] = [self.x(), self.y(), self.width(), self.height()]
+            if self.compact:
+                self.options_set["strip_place"] = [self.x(), self.y(), self.width()]
+            else:
+                self.options_set["place"] = [self.x(), self.y(), self.width(), self.height()]
             settings.save(self.store.folder, self.options_set)
 
     def restore_place(self):
@@ -349,6 +435,8 @@ class Overlay(QWidget):
 
     def say(self, text):
         self.status.setText(text)
+        if self.compact:
+            self.slim.tell(text)
 
     # settings
     def apply_look(self):
@@ -427,6 +515,7 @@ class Overlay(QWidget):
     def app_checked(self, version):
         """version: the newer one, or None. Also runs once by itself at startup, before Settings has ever been opened."""
         self.new_version = version
+        self.fill_strip()
         self.update_btn.setVisible(bool(version))
         if hasattr(self, "settings"):
             self.settings.app_btn.setEnabled(True)
@@ -803,6 +892,7 @@ class Overlay(QWidget):
         date, detail = self.store.latest_save()[1], self.store.save_detail()
         if not detail:
             self.today.setHtml(para("") + para("Save your game in FM27 and your to-do list appears here."))
+            self.fill_strip()
             return
         o, now = self.opponent, self.clock_date or date
         out = [lead(f"{o['name']} {'at home' if o['home'] else 'away'}, {o['date']}" if o else "No match scheduled")]
@@ -818,6 +908,7 @@ class Overlay(QWidget):
         out += [head("At a glance"), grid([(muted(a), b) for a, b in self.glance(detail, now)], None, (), (140, None)),
                 note(f"From your save on {date}." + (f" FM27 is now at {now}, so the rest updates when you save." if now != date else ""))]
         self.today.setHtml(ui.build(out))
+        self.fill_strip()
 
     def glance(self, detail, now):
         """At a glance. Whatever the clock has overtaken says so, rather than showing the old answer."""

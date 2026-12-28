@@ -54,6 +54,8 @@ def style():
     up, down = arrows()
     return f"""
 #root {{ background: {BACK}; border: 1px solid {LINE}; border-radius: 10px; }}
+#strip {{ background: {BAR}; border: 1px solid {LINE}; border-radius: 10px; }} #next {{ font: 13pt {HEAD}; }} #told {{ color: {MUTED}; }}
+#todo {{ background: transparent; border: 0; border-radius: 0; padding: 4px 8px; text-align: left; }} #todo:hover {{ background: {RAISED}; }}
 #bar {{ background: {BAR}; border-bottom: 1px solid {LINE}; border-top-left-radius: 9px; border-top-right-radius: 9px; }}
 * {{ color: {TEXT}; font: 10pt {BODY}; }}
 #title {{ font: 15pt {HEAD}; }} #sub, #status {{ color: {MUTED}; font-size: 9pt; }}
