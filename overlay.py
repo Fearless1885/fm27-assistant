@@ -36,6 +36,7 @@ import today
 import trends
 import ui
 import update
+import versus
 import youth
 from store import DATA, Store
 from ui import grid, head, items, lead, link, muted, note, para
@@ -120,6 +121,7 @@ class Overlay(QWidget):
         self.young, self.youth, self.youth_since = {}, [], None  # {uid: facts}, and the advice on them
         self.deals, self.pay = [], {}  # contract advice, and what similar players earn (kept until the next import)
         self.match_at = 0  # which match the report shows
+        self.rival, self.choosing, self.versus_at = None, False, None  # who the player on the card is compared with, whether that is being chosen, and the position
         self.trials_for, self.plans = None, {}
         self.trials, self.ahead, self.on_day = {}, 0, {}  # {match date: {position: name}} tried by the user, which coming match is on show, and the squad as it should be then
         self.arrived.connect(self.results_in)
@@ -676,6 +678,9 @@ class Overlay(QWidget):
             except ValueError as e:
                 self.say(str(e))
             self.best = [p["name"] for n in self.plan for p in n["depth"] if p["first"]]
+            known = {t["uid"]: t for t in db["targets"]}
+            for t in (t for n in self.plan for t in n["signings"] + n["loans"]):  # for comparing them with your players
+                t |= {k: known[t["uid"]][k] for k in ("attrs", "familiarity")}
             new = self.store.new_targets(career, date, [t["uid"] for n in self.plan for t in n["signings"] + n["loans"]])
             for t in (t for n in self.plan for t in n["signings"] + n["loans"]):
                 t["new"] = t["uid"] in new
@@ -707,7 +712,7 @@ class Overlay(QWidget):
         self.contracts.setHtml(ui.build(contracts.page(self.deals, (self.market_facts or {}).get("wage_room", 0), self.more)))
         self.young_page.setHtml(ui.build(youth.page(self.youth, self.youth_since, self.more)))
         self.refresh_today()
-        self.show_card(self.card_uid)
+        self.draw_card()
         gc.collect()
 
     def free_reader(self):
@@ -733,9 +738,7 @@ class Overlay(QWidget):
         page = self.sender()
         bar = page.verticalScrollBar() if isinstance(page, QTextBrowser) else None
         at = bar.value() if bar else 0
-        if kind == "back":
-            self.show_position(self.position)
-        elif kind == "go":
+        if kind == "go":
             if rest == "next" and self.draft:
                 self.open_builder(False)  # the advice is about the team, not the formation being tried
             if rest in ("report", "season") and self.season != (rest == "season"):
@@ -768,9 +771,11 @@ class Overlay(QWidget):
             self.reshape(rest)
         elif kind == "close":
             self.show_card(None)
+        elif kind == "versus":
+            self.versus(rest)
         elif kind == "more":
             self.opened ^= {rest}
-            {"next": lambda: self.show_team(self.spot), "report": self.refresh_matches, "training": self.refresh_training, "contracts": self.reload,
+            {"card": self.draw_card, "next": lambda: self.show_team(self.spot), "report": self.refresh_matches, "training": self.refresh_training, "contracts": self.reload,
              "youth": lambda: self.young_page.setHtml(ui.build(youth.page(self.youth, self.youth_since, self.more))),
              "planner": lambda: self.show_position(self.position)}[rest.split(".")[0]]()
         elif kind in ("done", "ignore"):
@@ -846,8 +851,50 @@ class Overlay(QWidget):
         return facts
 
     # player card
+    def person(self, uid):
+        """Anyone we have attributes for: your squad, your youth players and the suggested signings."""
+        return next((p for p in self.players if uid and p.get("uid") == uid and p.get("attrs")), None) or self.young.get(uid) \
+            or next((t for n in self.plan for t in n["signings"] + n["loans"] if uid and t["uid"] == uid and t.get("attrs")), None)
+
     def show_card(self, uid):
-        p = next((p for p in self.players if uid and p.get("uid") == uid and p.get("attrs")), None) or self.young.get(uid)
+        """Open a player's card, or put him next to the player already on it if that is what the user is choosing."""
+        if self.choosing and uid and uid != self.card_uid and self.person(uid):
+            self.rival, self.versus_at = uid, None
+        else:
+            self.card_uid, self.rival = uid, None
+        self.choosing = False
+        self.draw_card()
+        self.card.verticalScrollBar().setValue(0)
+
+    def versus(self, what):
+        """A step in a comparison. what: pick (choose who with), at.CODE (the position), or a player"""
+        if what == "pick":
+            self.choosing, self.rival = True, None
+        elif what.startswith("at."):
+            self.versus_at = what[3:]
+        else:
+            self.choosing = True
+            self.show_card(int(what))
+            return
+        self.draw_card()
+
+    def draw_card(self):
+        a, b, shape = self.person(self.card_uid), self.person(self.rival), picker.shape_from(self.players)[0] if self.players else ()
+        if a and b:
+            codes = versus.positions(a, b, shape)
+            self.versus_at = self.versus_at if self.versus_at in codes else codes[0]
+            self.card.setHtml(versus.page(a, b, self.versus_at, codes, self.levels, self.league, self.store.matches(), self.more))
+            self.card.show()
+            return
+        self.rival = None
+        if a and self.choosing:
+            code, targets = picker.best_role(a, shape)[0], {t["uid"]: t for n in self.plan for t in n["signings"] + n["loans"] if t.get("attrs")}
+            squad = [p for p in self.players if p.get("senior")]
+            self.card.setHtml(versus.choose(a, code, versus.suggestions(a, code, squad, self.young.values(), targets.values())))
+            self.card.show()
+            return
+        uid, self.choosing = self.card_uid, False
+        p = a if a and "how" not in a else None  # a target has no card of his own
         r = next((r for r in self.youth if r["uid"] == uid), None)
         self.card_uid = uid if p else None
         self.card.setVisible(bool(p))
@@ -857,8 +904,15 @@ class Overlay(QWidget):
 
     # planner
     def planner_link(self, kind, rest):
-        if kind == "compare":
-            self.show_comparison(int(rest))
+        if kind == "compare":  # a suggested signing, with the player being compared if there is one, or with your starter
+            n = next(n for n in self.plan if n["slot"] == self.position)
+            if not self.choosing:
+                self.card_uid, self.choosing = self.uids.get(n["starter_name"]), True
+            self.show_card(int(rest))
+            a, b = self.person(self.card_uid), self.person(self.rival)
+            if a and b and n["code"] in versus.positions(a, b):
+                self.versus_at = n["code"]
+                self.draw_card()
         elif kind == "restore":
             for uid in [u for u, m in self.marks.items() if m["status"] == "out"]:
                 self.store.mark(uid, None)
@@ -895,25 +949,6 @@ class Overlay(QWidget):
             self.reload()
             self.say(f"{t.get('name', 'Player')} " + {"short": "added to your shortlist.", "out": "ruled out. The next best option takes his place.",
                                                       "forget": "removed from your shortlist."}[kind])
-
-    def show_comparison(self, uid):
-        """A target beside the player he would replace."""
-        n = next((n for n in self.plan if n["slot"] == self.position), None)
-        db = self.store.market()
-        t = next((t for t in (db or {}).get("targets", ()) if t["uid"] == uid), None)
-        ours = next((p for p in self.store.latest_save()[2] if n and p["name"] == n["starter_name"]), None)
-        if not t or not ours:
-            self.say("That player is no longer available.")
-            return
-        mark = lambda a, b: f"<span style='color:{ui.GOOD}'><b>{a}</b></span>" if a > b else f"<span>{a}</span>"
-        rows = [(name, mark(a, b), mark(b, a), "" if avg is None else f"{avg:.0f}") for name, a, b, avg in market.compare(t, ours, n["code"], db["rivals"])]
-        q = [market.quality(p, n["code"]) for p in (t, ours)]
-        self.options.setHtml(ui.build([head(f"{t['name']} or {ours['name']}", n["slot"]),
-            grid([("Rating here", *(ui.pill(f"{v:.1f}", ui.level_grade(v, (self.levels or {}).get(n["code"]))) for v in q), f"{self.levels[n['code']]:.1f}" if self.levels and n["code"] in self.levels else ""),
-                  ("Age", t["age"], ours["age"], ""), ("Wage a week", f"£{t['wage']:,}" if t["wage"] else "?", f"£{int(ours['wage']):,}" if ours["wage"] else "?", ""), *rows],
-                 ("", t["name"], ours["name"], "League"), (1, 2, 3), (None, 95, 95, 55)),
-            note("The attributes that matter most for match ratings in this position, most important first."),
-            para("") + "<p>" + ui.link("Back to the position", "back:") + "</p>"]))
 
     def show_position(self, slot):
         self.position = slot

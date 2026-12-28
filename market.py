@@ -96,14 +96,6 @@ def bill(targets, market):
             "unknown": sum(not t["wage"] for t in targets)}
 
 
-def compare(target, starter, code, rivals, limit=14):
-    """The attributes that matter most in a position. -> [(name, target, starter, league average)]"""
-    w = (picker.LEARNED or {}).get("weights", {}).get(code) or picker.WEIGHTS[code]
-    league = [r["attrs"] for r in rivals if picker.familiar(r, code) >= .98]
-    return [(a.replace("_", " ").capitalize(), target["attrs"][a], starter["attrs"][a], mean(r[a] for r in league) if league else None)
-            for a in sorted((a for a in w if w[a] > 0), key=lambda a: -w[a])[:limit]]
-
-
 def warning(t):
     """The player database can hold several people with one name."""
     n = t.get("namesakes") or []

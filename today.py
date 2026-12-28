@@ -85,7 +85,7 @@ def card(p, shape, levels, rivals, matches, moved, deal=None):
     code, now = picker.best_role(p, shape)
     level = lambda c: f"league average {levels[c]:.1f}" if levels and c in levels else ""
     out = [f"<table width='100%'><tr><td><span style=\"font: 15pt {ui.HEAD}\">{ui.esc(p['name'])}</span>&nbsp;&nbsp;{muted(p['age'])}</td>"
-           f"<td align='right'>{ui.link('Close', 'close:', ui.MUTED)}</td></tr></table>", f"<p style='margin:0 0 8px 0'>{muted('Can play ' + p['position'])}</p>"]
+           f"<td align='right'>{ui.link('Compare', 'versus:pick')}&nbsp;&nbsp;&nbsp;{ui.link('Close', 'close:', ui.MUTED)}</td></tr></table>", f"<p style='margin:0 0 8px 0'>{muted('Can play ' + p['position'])}</p>"]
     band = lambda v, good, poor: ui.GOOD if v >= good else ui.POOR if v < poor else ui.TEXT
     tint = lambda text, c: f"<span style='color:{c}'><b>{ui.esc(str(text))}</b></span>"
     facts = []

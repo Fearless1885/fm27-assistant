@@ -64,6 +64,8 @@ Each imported in-game day also keeps a snapshot of the whole game world in `data
 
 **Swap checker:** on Next match, choose one of the next three matches, click a position, then “Try” beside another player. Each change shows what it does to the team and why, using the fitness expected on the day (`swap.py`). Teams you change for one match count towards tiredness in the next. Nothing in FM27 changes.
 
+**Compare players:** open a player's card and press Compare, then click anyone else on any page: your squad, youth players or suggested signings. It shows who is better in the position you choose and which attributes make the difference (`versus.py`).
+
 **Settings (gear icon):** dark, midnight or light skin (previewed as you choose), text size, opacity, your own transfer and wage limits, ages to sign and loans. Saved in `data\settings.json`.
 
 **After an FM27 update:** if the save can't be read, or only partly, the overlay says so. Settings has “Check for an update”, which installs the newest fmsave from PyPI, tests it on your save, and goes back to the old version if it reads less.
